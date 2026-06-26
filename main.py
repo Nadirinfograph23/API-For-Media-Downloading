@@ -1,19 +1,19 @@
+import hashlib
 import io
+import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
 import zipfile
-import hashlib
-import json
-import re
 from datetime import datetime, timezone
 
 import requests as req_lib
 import yt_dlp
-from flask import Flask, request, jsonify, send_file
+from flask import Flask, jsonify, request, send_file
 
 # ── ffmpeg ─────────────────────────────────────────────────────────────────────
 try:
@@ -48,9 +48,9 @@ if _node_exe:
 else:
     print("[node] ⚠️ Not found — JS challenge solving will fail")
 
+from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-from flask_cors import CORS
 
 app = Flask(__name__)
 API_SECRET = os.environ.get("API_SECRET", "")
@@ -482,7 +482,7 @@ _UA_DESKTOP = (
 )
 _UA_IOS = "com.google.ios.youtube/19.29.1 CFNetwork/1490.0.4 Darwin/23.2.0"
 _UA_ANDROID = (
-    "com.google.android.youtube/19.29.37 " "(Linux; U; Android 13; en_US; Pixel 7) gzip"
+    "com.google.android.youtube/19.29.37 (Linux; U; Android 13; en_US; Pixel 7) gzip"
 )
 _UA_TV = "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/538.1"
 
@@ -534,6 +534,7 @@ _YT_CLIENT_CHAIN = [
     ("web_embedded", [], True, _UA_DESKTOP),
     ("web", [], True, _UA_DESKTOP),
 ]
+
 
 def _yt_opts_for_client(
     client: str,
@@ -700,7 +701,7 @@ def _extract_yt(url: str, extra: dict = {}, download: bool = False):
 
 _IG_DL_HEADERS = {
     "User-Agent": (
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) " "AppleWebKit/605.1.15"
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15"
     ),
     "Referer": "https://www.instagram.com/",
 }
@@ -789,7 +790,7 @@ def _ig_extract_with_rotation(url: str, download: bool = False, extra: dict = {}
     for i, strategy_opts in enumerate(strategies):
         current_proxy = _proxy_manager.current()
         try:
-            print(f"[IG] Trying strategy {i+1}/4")
+            print(f"[IG] Trying strategy {i + 1}/4")
             opts = _base_opts(download=download, proxy=current_proxy)
             opts["http_headers"] = {
                 "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15"
@@ -802,12 +803,12 @@ def _ig_extract_with_rotation(url: str, download: bool = False, extra: dict = {}
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=download)
             if info:
-                print(f"[IG] ✅ strategy {i+1} worked")
+                print(f"[IG] ✅ strategy {i + 1} worked")
                 return info
         except Exception as e:
             msg = str(e)
             last_exc = e
-            print(f"[IG] ❌ strategy {i+1}: {msg[:120]}")
+            print(f"[IG] ❌ strategy {i + 1}: {msg[:120]}")
             if _is_proxy_error(msg):
                 _proxy_manager.rotate()
             if "login" in msg.lower() or "private" in msg.lower():
@@ -1447,6 +1448,7 @@ def instagram_info():
     except Exception as e:
         return jsonify({"error": str(e)[:300]}), 500
 
+
 def _ig_scrape_carousel_images(url: str) -> list[str]:
     """
     Fetch carousel image URLs via Instagram's internal GraphQL API.
@@ -1467,7 +1469,13 @@ def _ig_scrape_carousel_images(url: str) -> list[str]:
     # Extract shortcode from URL
     shortcode = ""
     for part in url.rstrip("/").split("/"):
-        if part and part not in ("www.instagram.com", "instagram.com", "p", "https:", ""):
+        if part and part not in (
+            "www.instagram.com",
+            "instagram.com",
+            "p",
+            "https:",
+            "",
+        ):
             shortcode = part
     if not shortcode:
         print("[IG scrape] ❌ Could not extract shortcode from URL")
@@ -1511,12 +1519,16 @@ def _ig_scrape_carousel_images(url: str) -> list[str]:
                 if carousel:
                     urls = []
                     for slide in carousel:
-                        img_versions = slide.get("image_versions2", {}).get("candidates") or []
+                        img_versions = (
+                            slide.get("image_versions2", {}).get("candidates") or []
+                        )
                         if img_versions:
                             # Pick highest resolution (first candidate is largest)
                             urls.append(img_versions[0]["url"])
                     if urls:
-                        print(f"[IG scrape] ✅ Method 1 (media/info API): {len(urls)} images")
+                        print(
+                            f"[IG scrape] ✅ Method 1 (media/info API): {len(urls)} images"
+                        )
                         return urls
                 # Single image post
                 img_versions = media.get("image_versions2", {}).get("candidates") or []
@@ -1534,7 +1546,14 @@ def _ig_scrape_carousel_images(url: str) -> list[str]:
         # doc_id for PostPageContainer query
         payload = {
             "doc_id": "8845758582119845",
-            "variables": json.dumps({"shortcode": shortcode, "fetch_tagged_user_count": None, "hoisted_comment_id": None, "hoisted_reply_id": None}),
+            "variables": json.dumps(
+                {
+                    "shortcode": shortcode,
+                    "fetch_tagged_user_count": None,
+                    "hoisted_comment_id": None,
+                    "hoisted_reply_id": None,
+                }
+            ),
         }
         r = session.post(graphql_url, data=payload, timeout=15)
         if r.status_code == 200:
@@ -1600,6 +1619,7 @@ def _ig_scrape_carousel_images(url: str) -> list[str]:
 
     print("[IG scrape] ❌ All methods failed")
     return []
+
 
 @app.route("/instagram/post", methods=["POST"])
 def instagram_post():
@@ -1822,8 +1842,1021 @@ def instagram_image():
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+# PINTEREST SUPPORT
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# HOW TO ADD TO app.py:
+#   1. Paste the HELPER FUNCTIONS block after the Instagram helpers (~line 460)
+#   2. Paste the ENDPOINTS block just before the DEBUG section at the bottom
+#   3. No new pip packages required — uses yt-dlp + requests (already imported)
+#
+# SUPPORTED:
+#   POST /pinterest/info   → metadata (type, title, thumbnail, url(s))
+#   POST /pinterest/pin    → download: video → .mp4, image → .jpg/.png/.webp,
+#                            board/carousel → .zip of all images
+#
+# PINTEREST NOTES:
+#   • yt-dlp supports Pinterest video pins natively.
+#   • Image-only pins require scraping Pinterest's API (no yt-dlp support).
+#   • Board URLs (pinterest.com/user/board/) are not yet supported — returns 400.
+#   • Cookies are optional but improve success rate for logged-in content.
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+# ── PASTE BLOCK 1 ─ Pinterest helpers ─────────────────────────────────────────
+# Place this after the Instagram helpers, before the SHARED HELPERS section.
+
+_PINTEREST_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/124.0.0.0 Safari/537.36"
+)
+
+_PINTEREST_HEADERS = {
+    "User-Agent": _PINTEREST_UA,
+    "Accept": "application/json, text/javascript, */*, q=0.01",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.pinterest.com/",
+    "X-Requested-With": "XMLHttpRequest",
+    "X-APP-VERSION": "1cf6e32",
+    "X-Pinterest-AppState": "active",
+}
+
+
+def _get_pinterest_cookie_path() -> str | None:
+    """
+    Same cookie resolution logic as YouTube/Instagram.
+    Looks for:
+      1. /etc/secrets/pinterest_cookies.txt  (Render secret files)
+      2. pinterest_cookies.txt next to app.py
+      3. PINTEREST_COOKIES env var (Netscape format, newlines as \n)
+    """
+    return _get_cookie_path("pinterest")  # reuses existing helper
+
+
+def _pinterest_opts(extra: dict = {}, download: bool = False, proxy: str = "") -> dict:
+    """Build yt-dlp options for Pinterest (video pins)."""
+    p = proxy or _proxy_manager.current()
+    opts = _base_opts(download=download, proxy=p)
+    opts.update(
+        {
+            "http_headers": {"User-Agent": _PINTEREST_UA},
+            "geo_bypass": True,
+        }
+    )
+    opts.update(extra)
+    cp = _get_pinterest_cookie_path()
+    if cp:
+        opts["cookiefile"] = cp
+    return opts
+
+
+def _pinterest_extract_with_rotation(
+    url: str, download: bool = False, extra: dict = {}
+):
+    """
+    Try up to 3 times with proxy rotation for Pinterest.
+    Pinterest is much less aggressive than YouTube — no client-chain needed.
+    """
+    last_exc = None
+    max_tries = max(
+        1, min(3, len(_proxy_manager._proxies) if _proxy_manager.has_proxies() else 1)
+    )
+
+    for attempt in range(max_tries):
+        current_proxy = _proxy_manager.current()
+        try:
+            print(
+                f"[Pinterest] attempt {attempt + 1}/{max_tries} proxy={current_proxy[:40] or 'direct'}"
+            )
+            opts = _pinterest_opts(extra=extra, download=download, proxy=current_proxy)
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=download)
+            if info:
+                _proxy_manager.record_success(current_proxy)
+                print(f"[Pinterest] ✅ extracted type={info.get('_type', 'video')}")
+                return info
+        except yt_dlp.utils.DownloadError as e:
+            msg = str(e)
+            last_exc = e
+            print(f"[Pinterest] ❌ attempt {attempt + 1}: {msg[:160]}")
+            if _is_proxy_error(msg):
+                _proxy_manager.rotate()
+                continue
+            # Private / login-gated — propagate immediately
+            if any(x in msg.lower() for x in ["login", "private", "unauthorized"]):
+                raise
+            # "no video formats" on an image pin — return None so caller can
+            # fall through to the image scraper
+            if "no video formats" in msg.lower() or "no suitable" in msg.lower():
+                print("[Pinterest] image-only pin — will use API scraper")
+                return None
+            _proxy_manager.record_failure(current_proxy)
+            _proxy_manager.rotate()
+            continue
+        except Exception as e:
+            msg = str(e)
+            last_exc = e
+            print(f"[Pinterest] ❌ unexpected: {msg[:120]}")
+            if _is_proxy_error(msg):
+                _proxy_manager.rotate()
+            continue
+
+    # If we ran out of tries and last error was image-only, return None gracefully
+    if last_exc and any(
+        x in str(last_exc).lower()
+        for x in ["no video formats", "no suitable", "no media"]
+    ):
+        return None
+
+    raise last_exc or Exception("Pinterest: all attempts failed")
+
+
+def _pinterest_extract_pin_id(url: str) -> str:
+    """
+    Extract the numeric pin ID from any Pinterest URL format.
+    Handles:
+      https://www.pinterest.com/pin/123456789/
+      https://pin.it/AbCdEfG  (short links — resolved by requests)
+      https://pinterest.com/pin/123456789/?utm_source=...
+    """
+    # Short link resolution
+    if "pin.it" in url:
+        try:
+            r = req_lib.head(url, allow_redirects=True, timeout=10)
+            url = r.url
+            print(f"[Pinterest] short link → {url}")
+        except Exception as e:
+            print(f"[Pinterest] short link resolve failed: {e}")
+
+    # Extract numeric ID
+    import re as _re
+
+    m = _re.search(r"/pin/(\d+)", url)
+    if m:
+        return m.group(1)
+    return ""
+
+
+def _pinterest_api_fetch_pin(pin_id: str, cookies: dict = {}) -> dict:
+    """
+    Fetch pin metadata from Pinterest's internal v3 API.
+    Returns a dict with keys: type, url, images, video_url, title.
+    """
+    session = req_lib.Session()
+    session.cookies.update(cookies)
+    session.headers.update(_PINTEREST_HEADERS)
+
+    fields = (
+        "id,title,description,dominant_color,"
+        "images[orig,736x,564x],"
+        "videos[video_list[V_720P,V_480P,V_360P,V_HLSV4]],"
+        "type,rich_metadata,embed"
+    )
+    api_url = f"https://www.pinterest.com/resource/PinResource/get/"
+    params = {
+        "source_url": f"/pin/{pin_id}/",
+        "data": '{"options":{"id":"'
+        + pin_id
+        + '","field_set_key":"unauth_react_main_pin"},"context":{}}',
+    }
+
+    try:
+        r = session.get(api_url, params=params, timeout=15)
+        print(f"[Pinterest API] status={r.status_code}")
+        if r.status_code != 200:
+            return {}
+
+        data = r.json()
+        pin = data.get("resource_response", {}).get("data") or data.get("data", {})
+        if not pin:
+            return {}
+
+        # Determine type
+        pin_type = pin.get("type", "pin")
+        videos = pin.get("videos") or {}
+        video_list = videos.get("video_list") or {}
+
+        # Best video URL (prefer 720p → 480p → 360p → HLS)
+        video_url = ""
+        video_thumb = ""
+        for quality in ["V_720P", "V_480P", "V_360P", "V_HLSV4"]:
+            v = video_list.get(quality)
+            if v and v.get("url"):
+                video_url = v["url"]
+                video_thumb = v.get("thumbnail", "")
+                print(f"[Pinterest API] video quality={quality}")
+                break
+
+        # Best image URL
+        images = pin.get("images") or {}
+        img_url = ""
+        for size in ["orig", "736x", "564x"]:
+            img = images.get(size)
+            if img and img.get("url"):
+                img_url = img["url"]
+                break
+
+        title = pin.get("title") or pin.get("description") or "Pinterest Pin"
+
+        return {
+            "type": "video" if video_url else "image",
+            "pin_id": pin_id,
+            "title": title,
+            "video_url": video_url,
+            "video_thumb": video_thumb,
+            "image_url": img_url,
+            "thumbnail": video_thumb or img_url,
+            "raw": pin,
+        }
+
+    except Exception as e:
+        print(f"[Pinterest API] ❌ {e}")
+        return {}
+
+
+def _pinterest_load_cookies() -> dict:
+    """Load Pinterest cookies into a plain dict for requests.Session."""
+    cp = _get_pinterest_cookie_path()
+    cookies = {}
+    if not cp or not os.path.exists(cp):
+        return cookies
+    try:
+        with open(cp, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) == 7 and "pinterest.com" in parts[0]:
+                    cookies[parts[5]] = parts[6]
+    except Exception as e:
+        print(f"[Pinterest] cookie load error: {e}")
+    return cookies
+
+
+def _pinterest_classify(info: dict | None, api_data: dict) -> str:
+    """Return 'video' or 'image'."""
+    if api_data.get("type") == "video" and api_data.get("video_url"):
+        return "video"
+    if info:
+        fmts = info.get("formats") or []
+        has_vid = any(
+            (f.get("vcodec") or "none") != "none" and f.get("url") for f in fmts
+        )
+        if has_vid or info.get("url"):
+            return "video"
+    return "image"
+
+
+def _pinterest_download_image(img_url: str, timeout: int = 30) -> tuple[bytes, str]:
+    """Download a Pinterest image, return (bytes, ext)."""
+    r = req_lib.get(
+        img_url,
+        headers={"User-Agent": _PINTEREST_UA, "Referer": "https://www.pinterest.com/"},
+        timeout=timeout,
+    )
+    r.raise_for_status()
+    ct = r.headers.get("Content-Type", "image/jpeg")
+    ext = "png" if "png" in ct else "webp" if "webp" in ct else "jpg"
+    return r.content, ext
+
+
+# ── PASTE BLOCK 2 ─ Pinterest endpoints ───────────────────────────────────────
+# Place this just before the DEBUG section (before @app.route("/youtube/debug"...))
+
+
+@app.route("/pinterest/info", methods=["POST"])
+def pinterest_info():
+    """
+    Returns metadata for a Pinterest pin.
+    Body: { "url": "https://www.pinterest.com/pin/..." }
+    Response:
+      {
+        "success": true,
+        "type": "video" | "image",
+        "pin_id": "...",
+        "title": "...",
+        "thumbnail": "...",
+        "video_url": "...",   // only for videos
+        "image_url": "..."    // always present
+      }
+    """
+    if not check_auth():
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data = request.get_json() or {}
+    url = data.get("url", "").strip()
+    if not url:
+        return jsonify({"error": "URL required"}), 400
+
+    try:
+        pin_id = _pinterest_extract_pin_id(url)
+        cookies = _pinterest_load_cookies()
+
+        # Try Pinterest internal API first (faster, works for both types)
+        api_data = _pinterest_api_fetch_pin(pin_id, cookies) if pin_id else {}
+
+        # Try yt-dlp as well (better for video format enumeration)
+        ydl_info = None
+        if not api_data.get("video_url"):
+            try:
+                ydl_info = _pinterest_extract_with_rotation(url, download=False)
+            except Exception as e:
+                print(f"[Pinterest info] yt-dlp skipped: {e}")
+
+        pin_type = _pinterest_classify(ydl_info, api_data)
+
+        # Resolve best URLs
+        video_url = api_data.get("video_url", "")
+        if not video_url and ydl_info:
+            fmts = ydl_info.get("formats") or []
+            vid_fmts = sorted(
+                [
+                    f
+                    for f in fmts
+                    if (f.get("vcodec") or "none") != "none" and f.get("url")
+                ],
+                key=lambda f: f.get("height") or 0,
+                reverse=True,
+            )
+            video_url = vid_fmts[0]["url"] if vid_fmts else (ydl_info.get("url") or "")
+
+        image_url = api_data.get("image_url", "")
+        if not image_url and ydl_info:
+            image_url = ydl_info.get("thumbnail", "")
+
+        thumbnail = api_data.get("thumbnail") or image_url
+        title = (
+            api_data.get("title")
+            or (ydl_info.get("title") if ydl_info else None)
+            or "Pinterest Pin"
+        )
+
+        response = {
+            "success": True,
+            "type": pin_type,
+            "pin_id": pin_id,
+            "title": title,
+            "thumbnail": thumbnail,
+            "image_url": image_url,
+        }
+        if pin_type == "video":
+            response["video_url"] = video_url
+
+        return jsonify(response)
+
+    except Exception as e:
+        print(f"[Pinterest info] ❌ {e}")
+        return jsonify({"error": str(e)[:300]}), 500
+
+
+@app.route("/pinterest/pin", methods=["POST"])
+def pinterest_pin():
+    """
+    Download a Pinterest pin.
+    Body: { "url": "https://www.pinterest.com/pin/..." }
+
+    Returns:
+      • Video pin  → video/mp4 attachment
+      • Image pin  → image/jpeg (or png/webp) attachment
+    """
+    if not check_auth():
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data = request.get_json() or {}
+    url = data.get("url", "").strip()
+    if not url:
+        return jsonify({"error": "URL required"}), 400
+
+    # Board URLs not yet supported
+    if "/pin/" not in url and "pin.it" not in url:
+        return jsonify(
+            {
+                "error": "Board URLs are not supported — please provide a single pin URL "
+                "(e.g. pinterest.com/pin/123456/)"
+            }
+        ), 400
+
+    pin_id = _pinterest_extract_pin_id(url)
+    cookies = _pinterest_load_cookies()
+    tmp = tempfile.mkdtemp(prefix="vf_pin_")
+
+    try:
+        # ── Step 1: try Pinterest API (fast, no rate limit issues) ──────────
+        api_data = _pinterest_api_fetch_pin(pin_id, cookies) if pin_id else {}
+        pin_type = "unknown"
+
+        # ── Step 2: video via API direct URL ────────────────────────────────
+        if api_data.get("video_url"):
+            pin_type = "video"
+            video_url = api_data["video_url"]
+            safe_title = sanitize(api_data.get("title") or "pinterest_video")
+
+            try:
+                r = req_lib.get(
+                    video_url,
+                    headers={
+                        "User-Agent": _PINTEREST_UA,
+                        "Referer": "https://www.pinterest.com/",
+                    },
+                    stream=True,
+                    timeout=60,
+                )
+                r.raise_for_status()
+                out_path = os.path.join(tmp, f"{safe_title}.mp4")
+                with open(out_path, "wb") as fh:
+                    for chunk in r.iter_content(chunk_size=1024 * 1024):
+                        fh.write(chunk)
+
+                size_mb = os.path.getsize(out_path) / 1024 / 1024
+                print(f"[Pinterest] ✅ video (API) {size_mb:.1f} MB")
+                return send_file(
+                    out_path,
+                    mimetype="video/mp4",
+                    as_attachment=True,
+                    download_name=f"{safe_title}.mp4",
+                )
+            except Exception as e:
+                print(
+                    f"[Pinterest] API video download failed: {e} — falling back to yt-dlp"
+                )
+
+        # ── Step 3: video via yt-dlp ─────────────────────────────────────────
+        if pin_type != "video":
+            ydl_extra = {
+                "format": "bestvideo[ext=mp4]+bestaudio/best[ext=mp4]/best",
+                "outtmpl": os.path.join(tmp, "%(title)s.%(ext)s"),
+                "merge_output_format": "mp4",
+                "postprocessors": [
+                    {"key": "FFmpegVideoConvertor", "preferedformat": "mp4"}
+                ],
+            }
+            try:
+                ydl_info = _pinterest_extract_with_rotation(
+                    url, download=True, extra=ydl_extra
+                )
+                if ydl_info:
+                    f = find_file(tmp, "mp4")
+                    if f:
+                        pin_type = "video"
+                        safe_title = sanitize(
+                            ydl_info.get("title")
+                            or api_data.get("title")
+                            or "pinterest_video"
+                        )
+                        size_mb = os.path.getsize(f) / 1024 / 1024
+                        print(f"[Pinterest] ✅ video (yt-dlp) {size_mb:.1f} MB")
+                        return send_file(
+                            f,
+                            mimetype="video/mp4",
+                            as_attachment=True,
+                            download_name=f"{safe_title}.mp4",
+                        )
+            except Exception as e:
+                # None return from yt-dlp means image-only pin — not a real error
+                if "image" not in str(e).lower():
+                    print(f"[Pinterest] yt-dlp error: {e}")
+
+        # ── Step 4: image pin ─────────────────────────────────────────────────
+        img_url = api_data.get("image_url", "")
+        if not img_url:
+            # Last resort: try yt-dlp thumbnail
+            try:
+                ydl_info = _pinterest_extract_with_rotation(url, download=False)
+                if ydl_info:
+                    img_url = ydl_info.get("thumbnail") or ydl_info.get("url") or ""
+            except Exception:
+                pass
+
+        if not img_url:
+            return jsonify(
+                {
+                    "error": "Could not find downloadable content for this pin. "
+                    "The pin may be private, a story, or an unsupported type."
+                }
+            ), 404
+
+        img_bytes, ext = _pinterest_download_image(img_url)
+        safe_title = sanitize(api_data.get("title") or "pinterest_image")
+        mime = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}.get(
+            ext, "image/jpeg"
+        )
+        print(f"[Pinterest] ✅ image ({ext}) {len(img_bytes) / 1024:.0f} KB")
+        return send_file(
+            io.BytesIO(img_bytes),
+            mimetype=mime,
+            as_attachment=True,
+            download_name=f"{safe_title}.{ext}",
+        )
+
+    except yt_dlp.utils.DownloadError as e:
+        msg = str(e)
+        if any(x in msg.lower() for x in ["private", "login", "unauthorized"]):
+            return jsonify({"error": "Private pin or login required"}), 403
+        return jsonify({"error": msg[:300]}), 500
+
+    except Exception as e:
+        print(f"[Pinterest] ❌ {e}")
+        return jsonify({"error": str(e)[:300]}), 500
+
+    finally:
+        cleanup(tmp)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# TIKTOK SUPPORT
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# HOW TO ADD TO app.py:
+#   Run the inject_tiktok.py script (provided separately) from your project root.
+#   Or manually:
+#     1. Paste BLOCK 1 (helpers) before the SHARED HELPERS section
+#     2. Paste BLOCK 2 (endpoints) before @app.route("/youtube/debug"...)
+#   No new pip packages required.
+#
+# SUPPORTED:
+#   POST /tiktok/info    → metadata (title, author, thumbnail, duration)
+#   POST /tiktok/video   → download WITHOUT watermark (.mp4)
+#   POST /tiktok/audio   → extract audio as .mp3
+#
+# TIKTOK NOTES:
+#   • yt-dlp supports TikTok natively via multiple clients.
+#   • Watermark removal: we request the no-watermark format_id directly.
+#   • Cookies are optional but help with age-restricted / FYP content.
+#   • vm.tiktok.com / vt.tiktok.com short links are handled automatically.
+#   • Slideshow posts (image carousels) are not yet supported — returns 400.
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+# ── PASTE BLOCK 1 ─ TikTok helpers ───────────────────────────────────────────
+# Place this before the SHARED HELPERS section in app.py.
+
+_TIKTOK_UA_MOBILE = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    "Version/17.0 Mobile/15E148 Safari/604.1"
+)
+
+_TIKTOK_UA_DESKTOP = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/124.0.0.0 Safari/537.36"
+)
+
+# TikTok client chain — ordered by no-watermark reliability
+# (api → app → web → mobile_web)
+_TIKTOK_CLIENT_CHAIN = [
+    # Best: TikTok's internal API client — gives no-watermark MP4 directly
+    {
+        "extractor_args": {
+            "tiktok": {"api_hostname": ["api22-normal-c-useast2a.tiktokv.com"]}
+        },
+        "http_headers": {"User-Agent": _TIKTOK_UA_MOBILE},
+        "label": "api_useast",
+    },
+    # Second: alternate API endpoint
+    {
+        "extractor_args": {
+            "tiktok": {"api_hostname": ["api19-normal-c-useast1a.tiktokv.com"]}
+        },
+        "http_headers": {"User-Agent": _TIKTOK_UA_MOBILE},
+        "label": "api_useast2",
+    },
+    # Third: app client (no extractor_args override — yt-dlp default)
+    {
+        "extractor_args": {},
+        "http_headers": {"User-Agent": _TIKTOK_UA_MOBILE},
+        "label": "default_mobile",
+    },
+    # Fallback: desktop UA
+    {
+        "extractor_args": {},
+        "http_headers": {"User-Agent": _TIKTOK_UA_DESKTOP},
+        "label": "default_desktop",
+    },
+]
+
+
+def _get_tiktok_cookie_path() -> str | None:
+    """Resolve TikTok cookies — same pattern as YouTube/Instagram."""
+    return _get_cookie_path("tiktok")
+
+
+def _tiktok_base_opts(download: bool = False, proxy: str = "") -> dict:
+    """Build base yt-dlp options for TikTok."""
+    p = proxy or _proxy_manager.current()
+    opts = _base_opts(download=download, proxy=p)
+    opts.update(
+        {
+            "geo_bypass": True,
+            "geo_bypass_country": "US",
+            "nocheckcertificate": True,
+        }
+    )
+    cp = _get_tiktok_cookie_path()
+    if cp:
+        opts["cookiefile"] = cp
+    return opts
+
+
+def _tiktok_nowater_format() -> str:
+    """
+    Format selector that tries to get a no-watermark MP4.
+    TikTok exposes a special format with format_id containing 'h264_540p_'
+    or the 'download_addr' format which has no watermark.
+    Falls back through progressively less strict selectors.
+    """
+    return (
+        # No-watermark formats (TikTok internal API)
+        "download_addr/h264_540p_/h264_720p_"
+        # Standard best video + audio merged
+        "/bestvideo[ext=mp4]+bestaudio[ext=m4a]"
+        "/bestvideo[ext=mp4]+bestaudio"
+        "/best[ext=mp4]/best"
+    )
+
+
+def _tiktok_resolve_url(url: str) -> str:
+    """
+    Resolve TikTok short links (vm.tiktok.com, vt.tiktok.com) to full URLs.
+    Also normalises mobile URLs to desktop format.
+    """
+    short_domains = ["vm.tiktok.com", "vt.tiktok.com", "m.tiktok.com"]
+    if any(d in url for d in short_domains):
+        try:
+            r = req_lib.head(
+                url,
+                allow_redirects=True,
+                timeout=10,
+                headers={"User-Agent": _TIKTOK_UA_DESKTOP},
+            )
+            resolved = r.url
+            print(f"[TikTok] short link → {resolved[:80]}")
+            return resolved
+        except Exception as e:
+            print(f"[TikTok] short link resolve failed: {e}")
+    return url
+
+
+def _tiktok_is_slideshow(info: dict) -> bool:
+    """
+    Detect TikTok slideshows (image carousels / photo posts).
+    These have no video formats and can't be downloaded as MP4.
+    """
+    fmts = info.get("formats") or []
+    has_video = any(
+        (f.get("vcodec") or "none") != "none" and f.get("url") for f in fmts
+    )
+    # If the only formats are images or there's no video at all
+    if not has_video and not info.get("url"):
+        return True
+    # TikTok slideshow posts often have _type=playlist with image entries
+    if info.get("_type") == "playlist":
+        entries = info.get("entries") or []
+        if entries and all(
+            (e.get("vcodec") or "none") == "none" for e in entries if e.get("formats")
+        ):
+            return True
+    return False
+
+
+def _tiktok_extract(url: str, extra: dict = {}, download: bool = False):
+    """
+    Try each TikTok client in _TIKTOK_CLIENT_CHAIN.
+    Returns (info, label) on success.
+    Raises on all failures.
+    """
+    url = _tiktok_resolve_url(url)
+    last_exc = None
+    max_proxy_retries = (
+        max(1, min(2, len(_proxy_manager._proxies)))
+        if _proxy_manager.has_proxies()
+        else 1
+    )
+
+    for proxy_attempt in range(max_proxy_retries):
+        current_proxy = _proxy_manager.current()
+
+        for client_cfg in _TIKTOK_CLIENT_CHAIN:
+            label = client_cfg["label"]
+            try:
+                print(
+                    f"[TikTok] Trying client={label} proxy={current_proxy[:40] or 'direct'}"
+                )
+                opts = _tiktok_base_opts(download=download, proxy=current_proxy)
+                opts["http_headers"] = client_cfg["http_headers"]
+                if client_cfg.get("extractor_args"):
+                    opts["extractor_args"] = client_cfg["extractor_args"]
+                opts.update(extra)
+
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(url, download=download)
+
+                if not info:
+                    print(f"[TikTok] ⚠️  client={label} returned None")
+                    continue
+
+                print(f"[TikTok] ✅ client={label}")
+                _proxy_manager.record_success(current_proxy)
+                return info, label
+
+            except yt_dlp.utils.DownloadError as e:
+                msg = str(e)
+                last_exc = e
+                print(f"[TikTok] ❌ client={label}: {msg[:160]}")
+
+                if _is_proxy_error(msg):
+                    print("[TikTok] 🔄 Proxy error — rotating")
+                    _proxy_manager.rotate()
+                    break  # try next proxy with all clients
+
+                # Private / login-gated
+                if any(
+                    x in msg.lower()
+                    for x in ["private", "login", "removed", "unavailable"]
+                ):
+                    raise
+
+                _proxy_manager.record_failure(current_proxy)
+                continue
+
+            except Exception as e:
+                msg = str(e)
+                last_exc = e
+                print(f"[TikTok] ❌ client={label} unexpected: {msg[:120]}")
+                if _is_proxy_error(msg):
+                    _proxy_manager.rotate()
+                    break
+                continue
+        else:
+            # Inner loop finished without proxy-rotate break — no point retrying same proxy
+            break
+
+    raise last_exc or yt_dlp.utils.DownloadError(
+        "All TikTok clients failed — the video may be private, region-locked, or removed."
+    )
+
+
+def _tiktok_err(msg: str):
+    """Map TikTok errors to clean HTTP responses."""
+    m = msg.lower()
+    if "private" in m:
+        return jsonify({"error": "This TikTok is private", "reason": "private"}), 403
+    if "removed" in m or "unavailable" in m or "not available" in m:
+        return jsonify(
+            {
+                "error": "This TikTok has been removed or is unavailable",
+                "reason": "unavailable",
+            }
+        ), 404
+    if "login" in m:
+        return jsonify(
+            {"error": "Login required for this TikTok", "reason": "login_required"}
+        ), 403
+    if "429" in m or "too many requests" in m:
+        return jsonify(
+            {"error": "Rate limited by TikTok", "reason": "rate_limited"}
+        ), 429
+    if "region" in m or "country" in m:
+        return jsonify(
+            {"error": "Not available in this region", "reason": "geo_blocked"}
+        ), 403
+    return jsonify({"error": f"TikTok error: {msg[:300]}", "reason": "unknown"}), 500
+
+
+# ── PASTE BLOCK 2 ─ TikTok endpoints ─────────────────────────────────────────
+# Place this just before @app.route("/youtube/debug"...) in app.py.
+
+
+@app.route("/tiktok/info", methods=["POST"])
+def tiktok_info():
+    """
+    Fetch TikTok video metadata.
+    Body: { "url": "https://www.tiktok.com/@user/video/123..." }
+    Response:
+      {
+        "success": true,
+        "type": "video" | "slideshow",
+        "videoId": "...",
+        "title": "...",
+        "author": "...",
+        "thumbnail": "...",
+        "duration": 15,
+        "formats": [{ "quality": "720p", "ext": "mp4", "url": "..." }]
+      }
+    """
+    if not check_auth():
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data = request.get_json() or {}
+    url = data.get("url", "").strip()
+    if not url:
+        return jsonify({"error": "URL required"}), 400
+
+    try:
+        info, client = _tiktok_extract(url, download=False)
+
+        is_slideshow = _tiktok_is_slideshow(info)
+
+        # Build format list
+        fmts = info.get("formats") or []
+        formats = []
+        seen_heights = set()
+        for f in fmts:
+            h = f.get("height")
+            u = f.get("url")
+            vcodec = f.get("vcodec") or "none"
+            if not u or vcodec == "none":
+                continue
+            label = f"{h}p" if h else "HD"
+            if label in seen_heights:
+                continue
+            seen_heights.add(label)
+            formats.append(
+                {
+                    "quality": label,
+                    "ext": f.get("ext", "mp4"),
+                    "url": u,
+                    "format_id": f.get("format_id", ""),
+                }
+            )
+        formats.sort(
+            key=lambda x: (
+                int(x["quality"].replace("p", "")) if x["quality"].endswith("p") else 0
+            ),
+            reverse=True,
+        )
+
+        # Thumbnail
+        thumb = info.get("thumbnail") or ""
+        if not thumb and info.get("thumbnails"):
+            thumb = sorted(
+                info["thumbnails"], key=lambda t: t.get("preference", 0) or 0
+            )[-1].get("url", "")
+
+        return jsonify(
+            {
+                "success": True,
+                "client_used": client,
+                "type": "slideshow" if is_slideshow else "video",
+                "videoId": info.get("id", ""),
+                "title": info.get("title") or info.get("description") or "",
+                "author": info.get("uploader")
+                or info.get("creator")
+                or info.get("channel")
+                or "",
+                "thumbnail": thumb,
+                "duration": info.get("duration") or 0,
+                "formats": formats,
+                "watermark_free": True,  # we always attempt no-watermark
+            }
+        )
+
+    except yt_dlp.utils.DownloadError as e:
+        return _tiktok_err(str(e))
+    except Exception as e:
+        return jsonify({"error": str(e)[:300]}), 500
+
+
+@app.route("/tiktok/video", methods=["POST"])
+def tiktok_video():
+    """
+    Download a TikTok video WITHOUT watermark.
+    Body: { "url": "https://www.tiktok.com/@user/video/123..." }
+    Returns: video/mp4 attachment
+    """
+    if not check_auth():
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data = request.get_json() or {}
+    url = data.get("url", "").strip()
+    if not url:
+        return jsonify({"error": "URL required"}), 400
+
+    tmp = tempfile.mkdtemp(prefix="vf_tiktok_")
+    try:
+        extra = {
+            "format": _tiktok_nowater_format(),
+            "outtmpl": os.path.join(tmp, "%(id)s.%(ext)s"),
+            "merge_output_format": "mp4",
+            "postprocessors": [
+                {"key": "FFmpegVideoConvertor", "preferedformat": "mp4"}
+            ],
+        }
+
+        info, client = _tiktok_extract(url, extra=extra, download=True)
+
+        # Check for slideshow (unsupported)
+        if _tiktok_is_slideshow(info):
+            return jsonify(
+                {
+                    "error": "This is a TikTok slideshow/photo post — video download not supported",
+                    "reason": "slideshow",
+                }
+            ), 400
+
+        f = find_file(tmp, "mp4")
+        if not f:
+            # Sometimes downloaded as webm — try that
+            f = find_file(tmp, "webm")
+        if not f:
+            # Last resort: any file in tmp
+            files = [
+                os.path.join(tmp, x)
+                for x in os.listdir(tmp)
+                if os.path.isfile(os.path.join(tmp, x))
+            ]
+            f = files[0] if files else None
+
+        if not f:
+            return jsonify({"error": "Download failed — no file produced"}), 500
+
+        size_mb = os.path.getsize(f) / 1024 / 1024
+        print(f"[TikTok video] ✅ client={client} {size_mb:.1f} MB")
+
+        title = (
+            info.get("title") or info.get("description") or info.get("id") or "tiktok"
+        )
+        safe_title = sanitize(title)
+
+        return send_file(
+            f,
+            mimetype="video/mp4",
+            as_attachment=True,
+            download_name=f"{safe_title}.mp4",
+        )
+
+    except yt_dlp.utils.DownloadError as e:
+        return _tiktok_err(str(e))
+    except Exception as e:
+        return jsonify({"error": str(e)[:300]}), 500
+    finally:
+        cleanup(tmp)
+
+
+@app.route("/tiktok/audio", methods=["POST"])
+def tiktok_audio():
+    """
+    Extract audio from a TikTok video as MP3.
+    Body: { "url": "https://www.tiktok.com/@user/video/123..." }
+    Returns: audio/mpeg attachment (.mp3)
+    """
+    if not check_auth():
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data = request.get_json() or {}
+    url = data.get("url", "").strip()
+    if not url:
+        return jsonify({"error": "URL required"}), 400
+
+    tmp = tempfile.mkdtemp(prefix="vf_tiktok_audio_")
+    try:
+        extra = {
+            "format": "bestaudio[ext=m4a]/bestaudio/best",
+            "outtmpl": os.path.join(tmp, "%(id)s.%(ext)s"),
+            "postprocessors": [
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "192",
+                }
+            ],
+        }
+
+        info, client = _tiktok_extract(url, extra=extra, download=True)
+
+        f = find_file(tmp, "mp3")
+        if not f:
+            return jsonify({"error": "MP3 conversion failed — check ffmpeg"}), 500
+
+        size_kb = os.path.getsize(f) / 1024
+        print(f"[TikTok audio] ✅ client={client} {size_kb:.0f} KB")
+
+        title = (
+            info.get("title") or info.get("description") or info.get("id") or "tiktok"
+        )
+        safe_title = sanitize(title)
+
+        return send_file(
+            f,
+            mimetype="audio/mpeg",
+            as_attachment=True,
+            download_name=f"{safe_title}.mp3",
+        )
+
+    except yt_dlp.utils.DownloadError as e:
+        return _tiktok_err(str(e))
+    except Exception as e:
+        return jsonify({"error": str(e)[:300]}), 500
+    finally:
+        cleanup(tmp)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 # DEBUG
 # ══════════════════════════════════════════════════════════════════════════════
+
 
 @app.route("/youtube/debug", methods=["POST"])
 def youtube_debug():
@@ -1875,6 +2908,7 @@ def _warmup():
         print(f"[startup] ✅ PO token ready")
     else:
         print(f"[startup] ❌ PO token not available — will retry on first request")
+
 
 threading.Thread(target=_warmup, daemon=True).start()
 
