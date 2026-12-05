@@ -78,3 +78,5 @@ class MediaApiSecurityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+# Latest branch validation includes redirect-boundary and Facebook endpoint coverage.
