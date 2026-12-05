@@ -1,0 +1,98 @@
+name: YouTube video download smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  youtube-video-download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download the user-provided public Short and validate the MP4
+        env:
+          API_BASE_URL: https://api-for-media-downloading-crbc.onrender.com
+          API_SECRET: ${{ secrets.MEDIA_API_SECRET }}
+          VIDEO_URL: https://m.youtube.com/shorts/Mts7_aIKa4c
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          import tempfile
+          import urllib.error
+          import urllib.request
+
+          secret = os.environ.get("API_SECRET", "")
+          if not secret:
+              print("FAIL: GitHub Actions secret MEDIA_API_SECRET is missing.")
+              sys.exit(1)
+
+          request = urllib.request.Request(
+              os.environ["API_BASE_URL"].rstrip("/") + "/youtube/video",
+              data=(
+                  b'{"url":"' + os.environ["VIDEO_URL"].encode("utf-8")
+                  + b'","quality":"720p"}'
+              ),
+              headers={
+                  "x-api-secret": secret,
+                  "Content-Type": "application/json",
+                  "Accept": "video/mp4",
+              },
+              method="POST",
+          )
+
+          temp_path = None
+          try:
+              with urllib.request.urlopen(request, timeout=600) as response:
+                  status = response.status
+                  content_type = response.headers.get("Content-Type", "").lower()
+                  if status != 200:
+                      print(f"FAIL: expected HTTP 200, received {status}.")
+                      sys.exit(1)
+                  if "video/mp4" not in content_type:
+                      body = response.read(1200).decode("utf-8", "replace")
+                      print("FAIL: response was not video/mp4.")
+                      print("Content-Type:", content_type)
+                      print(body)
+                      sys.exit(1)
+
+                  with tempfile.NamedTemporaryFile(
+                      prefix="dzagent-video-test-", suffix=".mp4", delete=False
+                  ) as output:
+                      temp_path = output.name
+                      total = 0
+                      while True:
+                          chunk = response.read(1024 * 1024)
+                          if not chunk:
+                              break
+                          output.write(chunk)
+                          total += len(chunk)
+
+              if total < 1024:
+                  print(f"FAIL: downloaded response is unexpectedly small ({total} bytes).")
+                  sys.exit(1)
+
+              with open(temp_path, "rb") as media:
+                  header = media.read(64)
+              if b"ftyp" not in header:
+                  print("FAIL: downloaded file does not have an MP4/ISO-BMFF signature.")
+                  sys.exit(1)
+
+              print("PASS: authenticated video download returned HTTP 200.")
+              print("PASS: response Content-Type is video/mp4.")
+              print(f"PASS: received and validated {total:,} bytes ({total / 1024 / 1024:.2f} MiB).")
+              print("The temporary test file will not be committed or published.")
+          except urllib.error.HTTPError as exc:
+              body = exc.read(1500).decode("utf-8", "replace")
+              print(f"FAIL: API returned HTTP {exc.code}.")
+              print(body)
+              sys.exit(1)
+          except Exception as exc:
+              print(f"FAIL: download test error: {type(exc).__name__}: {exc}")
+              sys.exit(1)
+          finally:
+              if temp_path and os.path.exists(temp_path):
+                  os.remove(temp_path)
+          PY
