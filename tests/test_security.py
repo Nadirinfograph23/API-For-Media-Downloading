@@ -100,6 +100,33 @@ class MediaApiSecurityTests(unittest.TestCase):
                             self.assertEqual(file_response.data, b"prepared-media")
                             file_response.close()
 
+    def test_async_youtube_job_failure_is_reported_and_partial_files_are_removed(self):
+        with tempfile.TemporaryDirectory() as job_root:
+            with patch.object(main, "_YOUTUBE_JOB_ROOT", job_root):
+                with patch.object(main, "_extract_yt", side_effect=RuntimeError("simulated extractor failure")):
+                    created = self.client.post(
+                        "/youtube/jobs",
+                        json={"url": "https://youtu.be/example", "mode": "video"},
+                        headers=self.headers,
+                    )
+                    self.assertEqual(created.status_code, 202)
+                    job_id = created.get_json()["job_id"]
+                    status = None
+                    for _ in range(50):
+                        status = self.client.get(
+                            f"/youtube/jobs/{job_id}", headers=self.headers
+                        )
+                        if status.get_json().get("status") == "failed":
+                            break
+                        time.sleep(0.02)
+                    self.assertEqual(status.get_json()["status"], "failed")
+                    self.assertIn("simulated extractor failure", status.get_json()["error"])
+                    self.assertFalse(os.path.exists(os.path.join(job_root, job_id, "work")))
+                    not_ready = self.client.get(
+                        f"/youtube/jobs/{job_id}/file", headers=self.headers
+                    )
+                    self.assertEqual(not_ready.status_code, 409)
+
     def test_async_youtube_job_endpoints_require_header_secret(self):
         self.assertEqual(
             self.client.post(
