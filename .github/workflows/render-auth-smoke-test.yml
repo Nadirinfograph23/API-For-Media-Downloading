@@ -2,6 +2,9 @@ name: Render API auth smoke test
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - dzagent/render-auth-smoke-test
 
 permissions:
   contents: read
