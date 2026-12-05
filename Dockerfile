@@ -21,9 +21,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy app — your file is named main.py
 COPY main.py .
 
-# Copy cookies if present (can also be set via env vars — preferred)
-
 EXPOSE 10000
 
-# 300s timeout handles large video downloads; 2 workers for concurrency
+# Single Gunicorn worker keeps memory use lower on Render's free 512 MB instance
 CMD ["sh", "-c", "gunicorn main:app --workers 1 --timeout 300 --bind 0.0.0.0:${PORT:-10000}"]
