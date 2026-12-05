@@ -2826,6 +2826,111 @@ def tiktok_audio():
         return jsonify({"error": str(e)[:300]}), 500
 
 
+
+# ══════════════════════════════════════════════════════════════════════════════
+# FACEBOOK PUBLIC MEDIA
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _facebook_extract(url: str, download: bool = False, extra: dict | None = None):
+    """Extract public Facebook video metadata/media; private posts are not bypassed."""
+    opts = _base_opts(download=download)
+    opts.update({"noplaylist": True, "socket_timeout": 30})
+    if extra:
+        opts.update(extra)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        return ydl.extract_info(url, download=download)
+
+
+def _facebook_error(exc: Exception):
+    message = str(exc)
+    lower = message.lower()
+    if any(x in lower for x in ("private", "login required", "log in")):
+        return jsonify({"error": "This Facebook video is private or requires login", "reason": "private"}), 403
+    if "429" in lower or "too many requests" in lower:
+        return jsonify({"error": "Facebook rate limit reached", "reason": "rate_limited"}), 429
+    if any(x in lower for x in ("not available", "deleted", "removed")):
+        return jsonify({"error": "Facebook video is unavailable", "reason": "unavailable"}), 404
+    return jsonify({"error": f"Facebook download failed: {message[:250]}", "reason": "download_failed"}), 502
+
+
+@app.route("/facebook/info", methods=["POST"])
+def facebook_info():
+    data = request.get_json() or {}
+    url = data.get("url", "").strip()
+    try:
+        info = _facebook_extract(url)
+        thumb = info.get("thumbnail") or ""
+        if not thumb and info.get("thumbnails"):
+            thumb = sorted(info["thumbnails"], key=lambda item: item.get("preference", 0) or 0)[-1].get("url", "")
+        return jsonify({
+            "success": True,
+            "videoId": info.get("id", ""),
+            "title": info.get("title", ""),
+            "author": info.get("uploader") or info.get("channel") or "",
+            "thumbnail": thumb,
+            "duration": info.get("duration") or 0,
+            "formats": build_formats(info),
+        })
+    except Exception as exc:
+        return _facebook_error(exc)
+
+
+@app.route("/facebook/video", methods=["POST"])
+def facebook_video():
+    data = request.get_json() or {}
+    url = data.get("url", "").strip()
+    quality = data.get("quality", "720p").strip()
+    height = HEIGHT_MAP.get(quality, 720)
+    temp_dir = tempfile.mkdtemp(prefix="dz_facebook_video_")
+    try:
+        extra = {
+            "format": (
+                f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]"
+                f"/best[height<={height}][ext=mp4]/best[height<={height}]/best"
+            ),
+            "outtmpl": os.path.join(temp_dir, "%(id)s.%(ext)s"),
+            "merge_output_format": "mp4",
+            "postprocessors": [{"key": "FFmpegVideoConvertor", "preferedformat": "mp4"}],
+        }
+        info = _facebook_extract(url, download=True, extra=extra)
+        media_file = find_file(temp_dir, "mp4")
+        if not media_file:
+            cleanup(temp_dir)
+            return jsonify({"error": "No MP4 file was produced"}), 502
+        name = sanitize(info.get("title") or info.get("id") or "facebook_video")
+        return send_temp_file(media_file, temp_dir, "video/mp4", f"{name}_{quality}.mp4")
+    except Exception as exc:
+        cleanup(temp_dir)
+        return _facebook_error(exc)
+
+
+@app.route("/facebook/audio", methods=["POST"])
+def facebook_audio():
+    data = request.get_json() or {}
+    url = data.get("url", "").strip()
+    temp_dir = tempfile.mkdtemp(prefix="dz_facebook_audio_")
+    try:
+        extra = {
+            "format": "bestaudio[ext=m4a]/bestaudio/best",
+            "outtmpl": os.path.join(temp_dir, "%(id)s.%(ext)s"),
+            "postprocessors": [{
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "192",
+            }],
+        }
+        info = _facebook_extract(url, download=True, extra=extra)
+        media_file = find_file(temp_dir, "mp3")
+        if not media_file:
+            cleanup(temp_dir)
+            return jsonify({"error": "MP3 conversion failed — check ffmpeg"}), 502
+        name = sanitize(info.get("title") or info.get("id") or "facebook_audio")
+        return send_temp_file(media_file, temp_dir, "audio/mpeg", f"{name}.mp3")
+    except Exception as exc:
+        cleanup(temp_dir)
+        return _facebook_error(exc)
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # DEBUG
 # ══════════════════════════════════════════════════════════════════════════════
