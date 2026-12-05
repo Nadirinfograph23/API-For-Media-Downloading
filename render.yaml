@@ -1,13 +1,13 @@
 services:
   - type: web
-    name: vidiflow-media-api
+    name: dzagent-media-api-test
     runtime: docker
     dockerfilePath: ./Dockerfile
+    plan: free
+    region: frankfurt
+    branch: dzagent/media-api-hardening
+    autoDeployTrigger: off
     envVars:
       - key: API_SECRET
         generateValue: true
-      - key: YOUTUBE_COOKIES
-        sync: false
-      - key: INSTAGRAM_COOKIES
-        sync: false
     healthCheckPath: /

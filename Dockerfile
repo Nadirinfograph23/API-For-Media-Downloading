@@ -22,10 +22,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY main.py .
 
 # Copy cookies if present (can also be set via env vars — preferred)
-COPY youtube_cookies.tx[t] ./
-COPY instagram_cookies.tx[t] ./
 
 EXPOSE 10000
 
 # 300s timeout handles large video downloads; 2 workers for concurrency
-CMD ["gunicorn", "main:app", "--workers", "2", "--timeout", "300", "--bind", "0.0.0.0:10000"]
+CMD ["sh", "-c", "gunicorn main:app --workers 1 --timeout 300 --bind 0.0.0.0:${PORT:-10000}"]
