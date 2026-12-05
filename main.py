@@ -496,7 +496,7 @@ def _base_opts(download: bool = False, proxy: str = "") -> dict:
         "quiet": True,
         "no_warnings": False,
         "noplaylist": False,
-        "nocheckcertificate": True,
+        "nocheckcertificate": False,
         "retries": 5 if download else 3,
         "fragment_retries": 5 if download else 2,
         # "socket_timeout": 30 if download else 15,
@@ -1235,6 +1235,7 @@ def youtube_audio():
         info, _ = _extract_yt(url, extra=extra, download=True)
         f = find_file(tmp, "mp3")
         if not f:
+            cleanup(tmp)
             return jsonify({"error": "MP3 conversion failed — check ffmpeg"}), 500
         print(f"[Audio] ✅ {os.path.getsize(f):,} bytes")
         return send_temp_file(
@@ -1278,6 +1279,7 @@ def youtube_video():
         info, _ = _extract_yt(url, extra=extra, download=True)
         f = find_file(tmp, "mp4")
         if not f:
+            cleanup(tmp)
             return jsonify({"error": "Download failed"}), 500
         file_size = os.path.getsize(f) / 1024 / 1024
         print(f"[Video] ✅ {file_size:.1f} MB")
@@ -1329,6 +1331,7 @@ def youtube_shorts():
         info, _ = _extract_yt(url, extra=extra, download=True)
         f = find_file(tmp, "mp4")
         if not f:
+            cleanup(tmp)
             return jsonify({"error": "Download failed"}), 500
         return send_temp_file(
             f, tmp, "video/mp4", f"{sanitize(info.get('title', 'short'))}_short.mp4"
@@ -1670,7 +1673,7 @@ def instagram_post():
                     "quiet": True,
                     "verbose": False,
                     "noplaylist": False,
-                    "nocheckcertificate": True,
+                    "nocheckcertificate": False,
                     "outtmpl": os.path.join(
                         tmp, "%(playlist_index)s_%(title)s.%(ext)s"
                     ),
@@ -1761,6 +1764,7 @@ def _ig_download_video_response(url: str, safe_title: str, tmp: str):
     _ig_extract_with_rotation(url, download=True, extra=extra)
     f = find_file(tmp, "mp4")
     if not f:
+        cleanup(tmp)
         return jsonify({"error": "Download failed — no MP4 produced"}), 500
     print(f"[IG video] ✅ {os.path.getsize(f) / 1024 / 1024:.1f} MB")
     return send_temp_file(f, tmp, "video/mp4", f"{safe_title}.mp4")
@@ -1815,6 +1819,7 @@ def instagram_image():
 
         img_url = _ig_best_image_url(info)
         if not img_url:
+            cleanup(tmp)
             return jsonify({"error": "No image found"}), 404
 
         img_bytes, ext = _ig_download_image(img_url)
@@ -2313,6 +2318,7 @@ def pinterest_pin():
                 pass
 
         if not img_url:
+            cleanup(tmp)
             return jsonify(
                 {
                     "error": "Could not find downloadable content for this pin. "
@@ -2434,7 +2440,7 @@ def _tiktok_base_opts(download: bool = False, proxy: str = "") -> dict:
         {
             "geo_bypass": True,
             "geo_bypass_country": "US",
-            "nocheckcertificate": True,
+            "nocheckcertificate": False,
         }
     )
     cp = _get_tiktok_cookie_path()
@@ -2753,6 +2759,7 @@ def tiktok_video():
             f = files[0] if files else None
 
         if not f:
+            cleanup(tmp)
             return jsonify({"error": "Download failed — no file produced"}), 500
 
         size_mb = os.path.getsize(f) / 1024 / 1024
@@ -2806,6 +2813,7 @@ def tiktok_audio():
 
         f = find_file(tmp, "mp3")
         if not f:
+            cleanup(tmp)
             return jsonify({"error": "MP3 conversion failed — check ffmpeg"}), 500
 
         size_kb = os.path.getsize(f) / 1024
