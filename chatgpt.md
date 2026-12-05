@@ -28,8 +28,8 @@
 - Do not add personal browser cookies. The service is intended for public media.
 
 ## Validation status
-- Unit tests were added and an earlier workflow run completed successfully.
-- Re-run status for the latest commit is tracked in the PR checks.
+- Unit tests passed on the full implementation commit (`a4bd155dd780fe2d05a665812ee65ffc7602eee1`) in GitHub Actions.
+- The tested job completed successfully, including dependency installation and `python -m unittest discover -s tests -v`.
 - Real media download tests against each platform are still required; no platform is declared production-verified yet.
 
 ## Rollback
