@@ -1405,7 +1405,7 @@ def _run_youtube_download_job(job_id: str, source_url: str, mode: str, quality: 
                 "no_warnings": True,
             }
             info, _ = _extract_yt(source_url, extra=extra, download=True)
-            media_path = find_file(work_dir, "mp3")
+            media_path = next((os.path.join(work_dir, name) for name in os.listdir(work_dir) if name.lower().endswith(".mp3")), None)
             extension = "mp3"
             download_name = f"{sanitize(info.get('title', 'audio'))}.mp3"
             mimetype = "audio/mpeg"
@@ -1425,7 +1425,7 @@ def _run_youtube_download_job(job_id: str, source_url: str, mode: str, quality: 
                 "no_warnings": True,
             }
             info, _ = _extract_yt(source_url, extra=extra, download=True)
-            media_path = find_file(work_dir, "mp4")
+            media_path = next((os.path.join(work_dir, name) for name in os.listdir(work_dir) if name.lower().endswith(".mp4")), None)
             extension = "mp4"
             download_name = f"{sanitize(info.get('title', 'video'))}_{quality}.mp4"
             mimetype = "video/mp4"
