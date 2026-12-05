@@ -1,5 +1,6 @@
 import os
 import unittest
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("API_SECRET", "unit-test-secret")
 import main
@@ -49,6 +50,30 @@ class MediaApiSecurityTests(unittest.TestCase):
         self.assertTrue(main._valid_media_url("https://pin.it/abc", "pinterest"))
         self.assertTrue(main._valid_media_url("https://fb.watch/abc", "facebook"))
         self.assertFalse(main._valid_media_url("https://youtube.com.attacker.test/x", "youtube"))
+
+    def test_short_link_redirect_cannot_leave_platform(self):
+        fake = Mock(status_code=302, headers={"Location": "https://example.com/steal"})
+        with patch.object(main.req_lib, "head", return_value=fake):
+            with self.assertRaises(ValueError):
+                main._resolve_platform_short_url("https://pin.it/abc", "pinterest")
+
+    def test_facebook_info_endpoint_uses_public_metadata(self):
+        sample = {
+            "id": "123",
+            "title": "Public clip",
+            "uploader": "Public page",
+            "duration": 12,
+            "thumbnail": "https://example.com/thumb.jpg",
+            "formats": [],
+        }
+        with patch.object(main, "_facebook_extract", return_value=sample):
+            response = self.client.post(
+                "/facebook/info",
+                json={"url": "https://www.facebook.com/watch/?v=123"},
+                headers=self.headers,
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["title"], "Public clip")
 
 
 if __name__ == "__main__":

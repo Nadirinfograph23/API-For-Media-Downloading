@@ -12,7 +12,7 @@ A Flask REST API for downloading publicly accessible media from YouTube, Instagr
 - **Pinterest** — Public video and image pins
 - **Facebook** — Public video metadata, MP4, and MP3
 - **Multi-client fallback** — Tries `ios → android → web_embedded → web` for maximum reliability
-- **Cookie support** — Via local file or environment variable
+- **Optional legacy cookie hooks** — Not needed for public URLs; do not upload personal browser-session cookies
 - **ffmpeg integration** — Auto-detected via `imageio-ffmpeg`
 - **Docker ready** — Includes `Dockerfile` and `render.yaml` for one-click deploy
 - **API secret auth** — Required token-based protection (header only)
@@ -84,8 +84,8 @@ docker run -p 5000:5000 vidiflow-api
 | Variable | Description |
 |----------|-------------|
 | `API_SECRET` | **Required.** All API requests except `/` must include `x-api-secret` header |
-| `YOUTUBE_COOKIES` | Netscape-format YouTube cookies (for age-restricted / bot-check bypass) |
-| `INSTAGRAM_COOKIES` | Netscape-format Instagram cookies (for private content) |
+| `YOUTUBE_COOKIES` | Optional legacy setting; do not use personal session cookies or attempt to access restricted media |
+| `INSTAGRAM_COOKIES` | Optional legacy setting; public media only is the intended use |
 | `YTDLP_PROXY` | Optional proxy URL |
 | `PORT` | Server port (default: `5000`) |
 
@@ -162,7 +162,7 @@ Set your environment variables (`API_SECRET`, `YOUTUBE_COOKIES`, etc.) in the Re
 
 - The API accepts only HTTPS URLs from the matching platform hostnames.
 - The API secret must be configured on the server and sent in the `x-api-secret` request header. Do not put it in query strings, browser code, or public repositories.
-- Only publicly accessible media is supported. Private, login-gated, or otherwise restricted content is not bypassed.
+- The integration is intended for publicly accessible media and does not automate user login. A provider may still reject a public URL; do not use personal cookies or attempt to access restricted media.
 - Do not upload personal browser cookies to this service. Cookie-based access is not required for the public-media workflow.
 
 ## License
