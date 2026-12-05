@@ -1,5 +1,7 @@
 import hashlib
+import hmac
 import io
+import ipaddress
 import json
 import os
 import re
@@ -10,6 +12,7 @@ import threading
 import time
 import zipfile
 from datetime import datetime, timezone
+from urllib.parse import urljoin, urlsplit
 
 import requests as req_lib
 import yt_dlp
@@ -59,7 +62,8 @@ API_SECRET = os.environ.get("API_SECRET", "")
 CORS(
     app,
     origins=[
-        "https://www.vidiflow.co/",  # ← replace with your actual frontend URL
+        "https://dzagent.app",
+        "https://www.dzagent.app",
     ],
 )
 
@@ -492,7 +496,7 @@ def _base_opts(download: bool = False, proxy: str = "") -> dict:
         "quiet": True,
         "no_warnings": False,
         "noplaylist": False,
-        "nocheckcertificate": True,
+        "nocheckcertificate": False,
         "retries": 5 if download else 3,
         "fragment_retries": 5 if download else 2,
         # "socket_timeout": 30 if download else 15,
@@ -838,10 +842,84 @@ def _ig_extract_with_rotation(url: str, download: bool = False, extra: dict = {}
 
 
 def check_auth():
-    if not API_SECRET:
-        return True
-    token = request.headers.get("x-api-secret") or request.args.get("secret")
-    return token == API_SECRET
+    """Require a configured server-side secret, supplied only in a header."""
+    token = request.headers.get("x-api-secret", "")
+    return bool(API_SECRET and token and hmac.compare_digest(token, API_SECRET))
+
+
+_ALLOWED_MEDIA_HOSTS = {
+    "youtube": ("youtube.com", "youtu.be", "youtube-nocookie.com"),
+    "instagram": ("instagram.com", "instagr.am"),
+    "pinterest": ("pinterest.com", "pin.it"),
+    "tiktok": ("tiktok.com",),
+    "facebook": ("facebook.com", "fb.watch", "fb.com"),
+}
+
+
+def _valid_media_url(url: str, platform: str) -> bool:
+    """Reject non-HTTPS, credentialed, IP-literal and off-platform URLs."""
+    if not isinstance(url, str) or not url or len(url) > 4096:
+        return False
+    try:
+        parsed = urlsplit(url.strip())
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            return False
+        if parsed.username or parsed.password or parsed.port not in (None, 443):
+            return False
+        host = parsed.hostname.rstrip(".").encode("idna").decode("ascii").lower()
+        try:
+            ipaddress.ip_address(host)
+            return False
+        except ValueError:
+            pass
+        if host in {"localhost", "localhost.localdomain"} or "." not in host:
+            return False
+        roots = _ALLOWED_MEDIA_HOSTS.get(platform, ())
+        return any(host == root or host.endswith("." + root) for root in roots)
+    except (ValueError, UnicodeError):
+        return False
+
+
+@app.before_request
+def _protect_api_routes():
+    if request.endpoint in (None, "health"):
+        return None
+    if not check_auth():
+        return jsonify({"error": "Unauthorized"}), 401
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        url = data.get("url") if isinstance(data, dict) else None
+        platform = request.path.strip("/").split("/", 1)[0].lower()
+        if not _valid_media_url(url, platform):
+            return jsonify({
+                "error": "A valid public HTTPS URL from the supported platform is required",
+                "reason": "invalid_url",
+            }), 400
+    return None
+
+
+def _resolve_platform_short_url(url: str, platform: str, headers: dict | None = None) -> str:
+    """Follow only HTTPS redirects that remain on the same approved platform."""
+    current = url
+    for _ in range(5):
+        if not _valid_media_url(current, platform):
+            raise ValueError("Short-link redirect left the approved platform")
+        response = req_lib.head(
+            current,
+            allow_redirects=False,
+            timeout=10,
+            headers=headers or {},
+        )
+        if response.status_code not in (301, 302, 303, 307, 308):
+            return current
+        location = response.headers.get("Location")
+        if not location:
+            return current
+        target = urljoin(current, location)
+        if not _valid_media_url(target, platform):
+            raise ValueError("Short-link redirect left the approved platform")
+        current = target
+    raise ValueError("Too many short-link redirects")
 
 
 def sanitize(name: str) -> str:
@@ -858,6 +936,18 @@ def cleanup(path: str):
             pass
 
     threading.Thread(target=_rm, daemon=True).start()
+
+
+def send_temp_file(path: str, temp_dir: str, mimetype: str, download_name: str):
+    """Keep the temporary file alive until the streamed response is closed."""
+    response = send_file(
+        open(path, "rb"),
+        mimetype=mimetype,
+        as_attachment=True,
+        download_name=download_name,
+    )
+    response.call_on_close(lambda: cleanup(temp_dir))
+    return response
 
 
 def find_file(folder: str, ext: str):
@@ -994,70 +1084,8 @@ def yt_err(msg: str):
 
 @app.route("/", methods=["GET"])
 def health():
-    if not check_auth():
-        return jsonify({"status": "ok"}), 200
-    node = shutil.which("node")
-    try:
-        subprocess.run(["ffmpeg", "-version"], capture_output=True, timeout=5)
-        ffmpeg_ok = True
-    except Exception:
-        ffmpeg_ok = False
-
-    base = os.path.dirname(os.path.abspath(__file__))
-    yt_local = os.path.join(base, "youtube_cookies.txt")
-    ig_local = os.path.join(base, "instagram_cookies.txt")
-
-    if os.path.exists(yt_local):
-        yt_cookie_status = (
-            "✅ local (valid)"
-            if _check_cookie_freshness(yt_local)
-            else "❌ local (EXPIRED — re-export!)"
-        )
-    else:
-        yt_cookie_status = (
-            "✅ env" if os.environ.get("YOUTUBE_COOKIES") else "❌ missing"
-        )
-
-    # Bot-check failure summary
-    bot_summary: dict[str, int] = {}
-    with _bot_fail_lock:
-        for k, v in _bot_fail_counts.items():
-            if v > 0:
-                short = os.path.basename(k) if k != "__no_cookies__" else "no-cookies"
-                bot_summary[short] = v
-
-    return jsonify(
-        {
-            "status": "ok",
-            "ffmpeg": "✅" if ffmpeg_ok else "❌",
-            "node": f"✅ {node}" if node else "❌ not found",
-            "yt_client_chain": [c for (c, _, __, ___) in _YT_CLIENT_CHAIN],
-            "yt_cookies": yt_cookie_status,
-            "ig_cookies": (
-                "✅ local"
-                if os.path.exists(ig_local)
-                else ("✅ env" if os.environ.get("INSTAGRAM_COOKIES") else "❌ missing")
-            ),
-            "proxy": (
-                f"✅ {len(_proxy_manager._proxies)} proxies"
-                if _proxy_manager.has_proxies()
-                else "➖"
-            ),
-            "bot_check_failures": bot_summary if bot_summary else "none",
-            "endpoints": {
-                "youtube_info": "POST /youtube/info",
-                "youtube_audio": "POST /youtube/audio",
-                "youtube_video": "POST /youtube/video",
-                "youtube_shorts": "POST /youtube/shorts",
-                "instagram_info": "POST /instagram/info",
-                "instagram_post": "POST /instagram/post",
-                "instagram_video": "POST /instagram/video",
-                "instagram_image": "POST /instagram/image",
-                "debug_formats": "POST /youtube/debug",
-                "cookie_status": "GET  /youtube/cookie-status",
-            },
-        }
-    )
+    # Public, minimal health response; never expose runtime configuration.
+    return jsonify({"status": "ok"})
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1231,20 +1259,18 @@ def youtube_audio():
         info, _ = _extract_yt(url, extra=extra, download=True)
         f = find_file(tmp, "mp3")
         if not f:
+            cleanup(tmp)
             return jsonify({"error": "MP3 conversion failed — check ffmpeg"}), 500
         print(f"[Audio] ✅ {os.path.getsize(f):,} bytes")
-        return send_file(
-            f,
-            mimetype="audio/mpeg",
-            as_attachment=True,
-            download_name=f"{sanitize(info.get('title', 'audio'))}.mp3",
+        return send_temp_file(
+            f, tmp, "audio/mpeg", f"{sanitize(info.get('title', 'audio'))}.mp3"
         )
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         return yt_err(str(e))
     except Exception as e:
-        return jsonify({"error": str(e)[:300]}), 500
-    finally:
         cleanup(tmp)
+        return jsonify({"error": str(e)[:300]}), 500
 
 
 @app.route("/youtube/video", methods=["POST"])
@@ -1277,6 +1303,7 @@ def youtube_video():
         info, _ = _extract_yt(url, extra=extra, download=True)
         f = find_file(tmp, "mp4")
         if not f:
+            cleanup(tmp)
             return jsonify({"error": "Download failed"}), 500
         file_size = os.path.getsize(f) / 1024 / 1024
         print(f"[Video] ✅ {file_size:.1f} MB")
@@ -1292,8 +1319,10 @@ def youtube_video():
         response.call_on_close(lambda: cleanup(tmp))
         return response
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         return yt_err(str(e))
     except Exception as e:
+        cleanup(tmp)
         return jsonify({"error": str(e)[:300]}), 500
 
 
@@ -1328,19 +1357,17 @@ def youtube_shorts():
         info, _ = _extract_yt(url, extra=extra, download=True)
         f = find_file(tmp, "mp4")
         if not f:
+            cleanup(tmp)
             return jsonify({"error": "Download failed"}), 500
-        return send_file(
-            f,
-            mimetype="video/mp4",
-            as_attachment=True,
-            download_name=f"{sanitize(info.get('title', 'short'))}_short.mp4",
+        return send_temp_file(
+            f, tmp, "video/mp4", f"{sanitize(info.get('title', 'short'))}_short.mp4"
         )
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         return yt_err(str(e))
     except Exception as e:
-        return jsonify({"error": str(e)[:300]}), 500
-    finally:
         cleanup(tmp)
+        return jsonify({"error": str(e)[:300]}), 500
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1672,7 +1699,7 @@ def instagram_post():
                     "quiet": True,
                     "verbose": False,
                     "noplaylist": False,
-                    "nocheckcertificate": True,
+                    "nocheckcertificate": False,
                     "outtmpl": os.path.join(
                         tmp, "%(playlist_index)s_%(title)s.%(ext)s"
                     ),
@@ -1763,14 +1790,10 @@ def _ig_download_video_response(url: str, safe_title: str, tmp: str):
     _ig_extract_with_rotation(url, download=True, extra=extra)
     f = find_file(tmp, "mp4")
     if not f:
+        cleanup(tmp)
         return jsonify({"error": "Download failed — no MP4 produced"}), 500
     print(f"[IG video] ✅ {os.path.getsize(f) / 1024 / 1024:.1f} MB")
-    return send_file(
-        f,
-        mimetype="video/mp4",
-        as_attachment=True,
-        download_name=f"{safe_title}.mp4",
-    )
+    return send_temp_file(f, tmp, "video/mp4", f"{safe_title}.mp4")
 
 
 @app.route("/instagram/video", methods=["POST"])
@@ -1785,14 +1808,14 @@ def instagram_video():
     try:
         return _ig_download_video_response(url, "reel", tmp)
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         msg = str(e)
         if "login" in msg.lower() or "private" in msg.lower():
             return jsonify({"error": "Private or login required"}), 403
         return jsonify({"error": msg[:300]}), 500
     except Exception as e:
-        return jsonify({"error": str(e)[:300]}), 500
-    finally:
         cleanup(tmp)
+        return jsonify({"error": str(e)[:300]}), 500
 
 
 @app.route("/instagram/image", methods=["POST"])
@@ -1822,6 +1845,7 @@ def instagram_image():
 
         img_url = _ig_best_image_url(info)
         if not img_url:
+            cleanup(tmp)
             return jsonify({"error": "No image found"}), 404
 
         img_bytes, ext = _ig_download_image(img_url)
@@ -1980,14 +2004,10 @@ def _pinterest_extract_pin_id(url: str) -> str:
       https://pin.it/AbCdEfG  (short links — resolved by requests)
       https://pinterest.com/pin/123456789/?utm_source=...
     """
-    # Short link resolution
+    # Resolve short links without following redirects outside Pinterest.
     if "pin.it" in url:
-        try:
-            r = req_lib.head(url, allow_redirects=True, timeout=10)
-            url = r.url
-            print(f"[Pinterest] short link → {url}")
-        except Exception as e:
-            print(f"[Pinterest] short link resolve failed: {e}")
+        url = _resolve_platform_short_url(url, "pinterest", {"User-Agent": _PINTEREST_UA})
+        print(f"[Pinterest] short link → {url}")
 
     # Extract numeric ID
     import re as _re
@@ -2271,12 +2291,7 @@ def pinterest_pin():
 
                 size_mb = os.path.getsize(out_path) / 1024 / 1024
                 print(f"[Pinterest] ✅ video (API) {size_mb:.1f} MB")
-                return send_file(
-                    out_path,
-                    mimetype="video/mp4",
-                    as_attachment=True,
-                    download_name=f"{safe_title}.mp4",
-                )
+                return send_temp_file(out_path, tmp, "video/mp4", f"{safe_title}.mp4")
             except Exception as e:
                 print(
                     f"[Pinterest] API video download failed: {e} — falling back to yt-dlp"
@@ -2307,12 +2322,7 @@ def pinterest_pin():
                         )
                         size_mb = os.path.getsize(f) / 1024 / 1024
                         print(f"[Pinterest] ✅ video (yt-dlp) {size_mb:.1f} MB")
-                        return send_file(
-                            f,
-                            mimetype="video/mp4",
-                            as_attachment=True,
-                            download_name=f"{safe_title}.mp4",
-                        )
+                        return send_temp_file(f, tmp, "video/mp4", f"{safe_title}.mp4")
             except Exception as e:
                 # None return from yt-dlp means image-only pin — not a real error
                 if "image" not in str(e).lower():
@@ -2330,6 +2340,7 @@ def pinterest_pin():
                 pass
 
         if not img_url:
+            cleanup(tmp)
             return jsonify(
                 {
                     "error": "Could not find downloadable content for this pin. "
@@ -2343,6 +2354,7 @@ def pinterest_pin():
             ext, "image/jpeg"
         )
         print(f"[Pinterest] ✅ image ({ext}) {len(img_bytes) / 1024:.0f} KB")
+        cleanup(tmp)
         return send_file(
             io.BytesIO(img_bytes),
             mimetype=mime,
@@ -2351,17 +2363,16 @@ def pinterest_pin():
         )
 
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         msg = str(e)
         if any(x in msg.lower() for x in ["private", "login", "unauthorized"]):
             return jsonify({"error": "Private pin or login required"}), 403
         return jsonify({"error": msg[:300]}), 500
 
     except Exception as e:
+        cleanup(tmp)
         print(f"[Pinterest] ❌ {e}")
         return jsonify({"error": str(e)[:300]}), 500
-
-    finally:
-        cleanup(tmp)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2451,7 +2462,7 @@ def _tiktok_base_opts(download: bool = False, proxy: str = "") -> dict:
         {
             "geo_bypass": True,
             "geo_bypass_country": "US",
-            "nocheckcertificate": True,
+            "nocheckcertificate": False,
         }
     )
     cp = _get_tiktok_cookie_path()
@@ -2482,20 +2493,18 @@ def _tiktok_resolve_url(url: str) -> str:
     Resolve TikTok short links (vm.tiktok.com, vt.tiktok.com) to full URLs.
     Also normalises mobile URLs to desktop format.
     """
-    short_domains = ["vm.tiktok.com", "vt.tiktok.com", "m.tiktok.com"]
-    if any(d in url for d in short_domains):
-        try:
-            r = req_lib.head(
-                url,
-                allow_redirects=True,
-                timeout=10,
-                headers={"User-Agent": _TIKTOK_UA_DESKTOP},
+    short_domains = ("vm.tiktok.com", "vt.tiktok.com", "m.tiktok.com")
+    try:
+        host = urlsplit(url).hostname or ""
+        if any(host == domain or host.endswith("." + domain) for domain in short_domains):
+            resolved = _resolve_platform_short_url(
+                url, "tiktok", {"User-Agent": _TIKTOK_UA_DESKTOP}
             )
-            resolved = r.url
             print(f"[TikTok] short link → {resolved[:80]}")
             return resolved
-        except Exception as e:
-            print(f"[TikTok] short link resolve failed: {e}")
+    except Exception as e:
+        print(f"[TikTok] short link resolution rejected: {e}")
+        raise
     return url
 
 
@@ -2770,6 +2779,7 @@ def tiktok_video():
             f = files[0] if files else None
 
         if not f:
+            cleanup(tmp)
             return jsonify({"error": "Download failed — no file produced"}), 500
 
         size_mb = os.path.getsize(f) / 1024 / 1024
@@ -2780,19 +2790,14 @@ def tiktok_video():
         )
         safe_title = sanitize(title)
 
-        return send_file(
-            f,
-            mimetype="video/mp4",
-            as_attachment=True,
-            download_name=f"{safe_title}.mp4",
-        )
+        return send_temp_file(f, tmp, "video/mp4", f"{safe_title}.mp4")
 
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         return _tiktok_err(str(e))
     except Exception as e:
-        return jsonify({"error": str(e)[:300]}), 500
-    finally:
         cleanup(tmp)
+        return jsonify({"error": str(e)[:300]}), 500
 
 
 @app.route("/tiktok/audio", methods=["POST"])
@@ -2828,6 +2833,7 @@ def tiktok_audio():
 
         f = find_file(tmp, "mp3")
         if not f:
+            cleanup(tmp)
             return jsonify({"error": "MP3 conversion failed — check ffmpeg"}), 500
 
         size_kb = os.path.getsize(f) / 1024
@@ -2838,19 +2844,119 @@ def tiktok_audio():
         )
         safe_title = sanitize(title)
 
-        return send_file(
-            f,
-            mimetype="audio/mpeg",
-            as_attachment=True,
-            download_name=f"{safe_title}.mp3",
-        )
+        return send_temp_file(f, tmp, "audio/mpeg", f"{safe_title}.mp3")
 
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         return _tiktok_err(str(e))
     except Exception as e:
-        return jsonify({"error": str(e)[:300]}), 500
-    finally:
         cleanup(tmp)
+        return jsonify({"error": str(e)[:300]}), 500
+
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# FACEBOOK PUBLIC MEDIA
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _facebook_extract(url: str, download: bool = False, extra: dict | None = None):
+    """Extract public Facebook video metadata/media; private posts are not bypassed."""
+    opts = _base_opts(download=download)
+    opts.update({"noplaylist": True, "socket_timeout": 30})
+    if extra:
+        opts.update(extra)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        return ydl.extract_info(url, download=download)
+
+
+def _facebook_error(exc: Exception):
+    message = str(exc)
+    lower = message.lower()
+    if any(x in lower for x in ("private", "login required", "log in")):
+        return jsonify({"error": "This Facebook video is private or requires login", "reason": "private"}), 403
+    if "429" in lower or "too many requests" in lower:
+        return jsonify({"error": "Facebook rate limit reached", "reason": "rate_limited"}), 429
+    if any(x in lower for x in ("not available", "deleted", "removed")):
+        return jsonify({"error": "Facebook video is unavailable", "reason": "unavailable"}), 404
+    return jsonify({"error": f"Facebook download failed: {message[:250]}", "reason": "download_failed"}), 502
+
+
+@app.route("/facebook/info", methods=["POST"])
+def facebook_info():
+    data = request.get_json() or {}
+    url = data.get("url", "").strip()
+    try:
+        info = _facebook_extract(url)
+        thumb = info.get("thumbnail") or ""
+        if not thumb and info.get("thumbnails"):
+            thumb = sorted(info["thumbnails"], key=lambda item: item.get("preference", 0) or 0)[-1].get("url", "")
+        return jsonify({
+            "success": True,
+            "videoId": info.get("id", ""),
+            "title": info.get("title", ""),
+            "author": info.get("uploader") or info.get("channel") or "",
+            "thumbnail": thumb,
+            "duration": info.get("duration") or 0,
+            "formats": build_formats(info),
+        })
+    except Exception as exc:
+        return _facebook_error(exc)
+
+
+@app.route("/facebook/video", methods=["POST"])
+def facebook_video():
+    data = request.get_json() or {}
+    url = data.get("url", "").strip()
+    quality = data.get("quality", "720p").strip()
+    height = HEIGHT_MAP.get(quality, 720)
+    temp_dir = tempfile.mkdtemp(prefix="dz_facebook_video_")
+    try:
+        extra = {
+            "format": (
+                f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]"
+                f"/best[height<={height}][ext=mp4]/best[height<={height}]/best"
+            ),
+            "outtmpl": os.path.join(temp_dir, "%(id)s.%(ext)s"),
+            "merge_output_format": "mp4",
+            "postprocessors": [{"key": "FFmpegVideoConvertor", "preferedformat": "mp4"}],
+        }
+        info = _facebook_extract(url, download=True, extra=extra)
+        media_file = find_file(temp_dir, "mp4")
+        if not media_file:
+            cleanup(temp_dir)
+            return jsonify({"error": "No MP4 file was produced"}), 502
+        name = sanitize(info.get("title") or info.get("id") or "facebook_video")
+        return send_temp_file(media_file, temp_dir, "video/mp4", f"{name}_{quality}.mp4")
+    except Exception as exc:
+        cleanup(temp_dir)
+        return _facebook_error(exc)
+
+
+@app.route("/facebook/audio", methods=["POST"])
+def facebook_audio():
+    data = request.get_json() or {}
+    url = data.get("url", "").strip()
+    temp_dir = tempfile.mkdtemp(prefix="dz_facebook_audio_")
+    try:
+        extra = {
+            "format": "bestaudio[ext=m4a]/bestaudio/best",
+            "outtmpl": os.path.join(temp_dir, "%(id)s.%(ext)s"),
+            "postprocessors": [{
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "192",
+            }],
+        }
+        info = _facebook_extract(url, download=True, extra=extra)
+        media_file = find_file(temp_dir, "mp3")
+        if not media_file:
+            cleanup(temp_dir)
+            return jsonify({"error": "MP3 conversion failed — check ffmpeg"}), 502
+        name = sanitize(info.get("title") or info.get("id") or "facebook_audio")
+        return send_temp_file(media_file, temp_dir, "audio/mpeg", f"{name}.mp3")
+    except Exception as exc:
+        cleanup(temp_dir)
+        return _facebook_error(exc)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

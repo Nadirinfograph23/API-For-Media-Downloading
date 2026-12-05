@@ -1,6 +1,6 @@
-# YouTube & Instagram Downloader API
+# Multi-platform Media Downloader API
 
-A production-ready REST API built with Python & Flask for downloading videos, audio, Shorts, Reels, and images from YouTube and Instagram. Powers the backend of [VidiFlow](https://vidiflow.co).
+A Flask REST API for downloading publicly accessible media from YouTube, Instagram, TikTok, Pinterest, and Facebook. Powers the backend of [VidiFlow](https://vidiflow.co).
 
 ---
 
@@ -8,11 +8,15 @@ A production-ready REST API built with Python & Flask for downloading videos, au
 
 - **YouTube** — Video (up to 4K), MP3 audio extraction, Shorts
 - **Instagram** — Reels, videos, and images
+- **TikTok** — Public videos and MP3 audio
+- **Pinterest** — Public video and image pins
+- **Facebook** — Public video metadata, MP4, and MP3
 - **Multi-client fallback** — Tries `ios → android → web_embedded → web` for maximum reliability
-- **Cookie support** — Via local file or environment variable
+- **Optional legacy cookie hooks** — Not needed for public URLs; do not upload personal browser-session cookies
 - **ffmpeg integration** — Auto-detected via `imageio-ffmpeg`
 - **Docker ready** — Includes `Dockerfile` and `render.yaml` for one-click deploy
-- **API secret auth** — Optional token-based protection
+- **API secret auth** — Required token-based protection (header only)
+- **URL validation** — HTTPS and platform-host allowlist before extraction
 - **Auto cleanup** — Temp files deleted after each request
 
 ---
@@ -30,6 +34,14 @@ A production-ready REST API built with Python & Flask for downloading videos, au
 | `POST` | `/instagram/video` | Download Instagram Reel / video |
 | `POST` | `/instagram/image` | Download Instagram image |
 | `POST` | `/youtube/debug` | Debug all yt-dlp clients for a URL |
+| `POST` | `/tiktok/info` | Public TikTok metadata |
+| `POST` | `/tiktok/video` | Download public TikTok video |
+| `POST` | `/tiktok/audio` | Extract public TikTok audio as MP3 |
+| `POST` | `/pinterest/info` | Public Pinterest pin metadata |
+| `POST` | `/pinterest/pin` | Download a public pin |
+| `POST` | `/facebook/info` | Public Facebook video metadata |
+| `POST` | `/facebook/video` | Download public Facebook video |
+| `POST` | `/facebook/audio` | Extract public Facebook audio as MP3 |
 
 ---
 
@@ -71,9 +83,9 @@ docker run -p 5000:5000 vidiflow-api
 
 | Variable | Description |
 |----------|-------------|
-| `API_SECRET` | Optional. If set, all requests must include `x-api-secret` header |
-| `YOUTUBE_COOKIES` | Netscape-format YouTube cookies (for age-restricted / bot-check bypass) |
-| `INSTAGRAM_COOKIES` | Netscape-format Instagram cookies (for private content) |
+| `API_SECRET` | **Required.** All API requests except `/` must include `x-api-secret` header |
+| `YOUTUBE_COOKIES` | Optional legacy setting; do not use personal session cookies or attempt to access restricted media |
+| `INSTAGRAM_COOKIES` | Optional legacy setting; public media only is the intended use |
 | `YTDLP_PROXY` | Optional proxy URL |
 | `PORT` | Server port (default: `5000`) |
 
@@ -146,17 +158,13 @@ Set your environment variables (`API_SECRET`, `YOUTUBE_COOKIES`, etc.) in the Re
 
 ---
 
-## Cookie Setup (for YouTube bot-check bypass)
+## Access and privacy
 
-Export your cookies from a logged-in browser using a browser extension like **Get cookies.txt LOCALLY**, then either:
-
-- Place the file as `youtube_cookies.txt` in the project root, **or**
-- Set the contents as the `YOUTUBE_COOKIES` environment variable
-
-> Cookies expire over time. Re-export if you start getting bot-check errors.
-
----
+- The API accepts only HTTPS URLs from the matching platform hostnames.
+- The API secret must be configured on the server and sent in the `x-api-secret` request header. Do not put it in query strings, browser code, or public repositories.
+- The integration is intended for publicly accessible media and does not automate user login. A provider may still reject a public URL; do not use personal cookies or attempt to access restricted media.
+- Do not upload personal browser cookies to this service. Cookie-based access is not required for the public-media workflow.
 
 ## License
 
-MIT © [Vansh Kapadia](https://github.com/vanshkapadia11)
+The upstream README states MIT, but the upstream repository does not contain a LICENSE file and GitHub reports no license metadata. Confirm the rights with the upstream author before redistributing this derivative project.
