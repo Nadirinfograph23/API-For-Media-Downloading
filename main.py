@@ -12,7 +12,7 @@ import threading
 import time
 import zipfile
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests as req_lib
 import yt_dlp
@@ -898,6 +898,30 @@ def _protect_api_routes():
     return None
 
 
+def _resolve_platform_short_url(url: str, platform: str, headers: dict | None = None) -> str:
+    """Follow only HTTPS redirects that remain on the same approved platform."""
+    current = url
+    for _ in range(5):
+        if not _valid_media_url(current, platform):
+            raise ValueError("Short-link redirect left the approved platform")
+        response = req_lib.head(
+            current,
+            allow_redirects=False,
+            timeout=10,
+            headers=headers or {},
+        )
+        if response.status_code not in (301, 302, 303, 307, 308):
+            return current
+        location = response.headers.get("Location")
+        if not location:
+            return current
+        target = urljoin(current, location)
+        if not _valid_media_url(target, platform):
+            raise ValueError("Short-link redirect left the approved platform")
+        current = target
+    raise ValueError("Too many short-link redirects")
+
+
 def sanitize(name: str) -> str:
     return (
         "".join(c for c in (name or "") if c.isalnum() or c in " _-").strip() or "media"
@@ -1295,8 +1319,10 @@ def youtube_video():
         response.call_on_close(lambda: cleanup(tmp))
         return response
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         return yt_err(str(e))
     except Exception as e:
+        cleanup(tmp)
         return jsonify({"error": str(e)[:300]}), 500
 
 
@@ -1978,14 +2004,10 @@ def _pinterest_extract_pin_id(url: str) -> str:
       https://pin.it/AbCdEfG  (short links — resolved by requests)
       https://pinterest.com/pin/123456789/?utm_source=...
     """
-    # Short link resolution
+    # Resolve short links without following redirects outside Pinterest.
     if "pin.it" in url:
-        try:
-            r = req_lib.head(url, allow_redirects=True, timeout=10)
-            url = r.url
-            print(f"[Pinterest] short link → {url}")
-        except Exception as e:
-            print(f"[Pinterest] short link resolve failed: {e}")
+        url = _resolve_platform_short_url(url, "pinterest", {"User-Agent": _PINTEREST_UA})
+        print(f"[Pinterest] short link → {url}")
 
     # Extract numeric ID
     import re as _re
@@ -2471,20 +2493,18 @@ def _tiktok_resolve_url(url: str) -> str:
     Resolve TikTok short links (vm.tiktok.com, vt.tiktok.com) to full URLs.
     Also normalises mobile URLs to desktop format.
     """
-    short_domains = ["vm.tiktok.com", "vt.tiktok.com", "m.tiktok.com"]
-    if any(d in url for d in short_domains):
-        try:
-            r = req_lib.head(
-                url,
-                allow_redirects=True,
-                timeout=10,
-                headers={"User-Agent": _TIKTOK_UA_DESKTOP},
+    short_domains = ("vm.tiktok.com", "vt.tiktok.com", "m.tiktok.com")
+    try:
+        host = urlsplit(url).hostname or ""
+        if any(host == domain or host.endswith("." + domain) for domain in short_domains):
+            resolved = _resolve_platform_short_url(
+                url, "tiktok", {"User-Agent": _TIKTOK_UA_DESKTOP}
             )
-            resolved = r.url
             print(f"[TikTok] short link → {resolved[:80]}")
             return resolved
-        except Exception as e:
-            print(f"[TikTok] short link resolve failed: {e}")
+    except Exception as e:
+        print(f"[TikTok] short link resolution rejected: {e}")
+        raise
     return url
 
 
