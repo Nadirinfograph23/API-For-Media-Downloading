@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 import zipfile
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlsplit
@@ -1324,6 +1325,234 @@ def youtube_video():
     except Exception as e:
         cleanup(tmp)
         return jsonify({"error": str(e)[:300]}), 500
+
+
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# ASYNCHRONOUS YOUTUBE DOWNLOAD JOBS
+# Job metadata is stored atomically on the shared instance filesystem so both
+# Gunicorn workers can observe the same state. Jobs are intentionally ephemeral:
+# a Render instance restart may discard them, in which case the client can retry.
+# ══════════════════════════════════════════════════════════════════════════════
+
+_YOUTUBE_JOB_ROOT = os.path.join(tempfile.gettempdir(), "dzagent_youtube_jobs")
+_YOUTUBE_JOB_TTL_SECONDS = 4 * 60 * 60
+
+
+def _youtube_job_dir(job_id: str) -> str | None:
+    if not re.fullmatch(r"[0-9a-f]{32}", str(job_id or "")):
+        return None
+    return os.path.join(_YOUTUBE_JOB_ROOT, job_id)
+
+
+def _write_youtube_job(job_dir: str, record: dict) -> None:
+    os.makedirs(job_dir, exist_ok=True)
+    temp_path = os.path.join(job_dir, ".job-" + uuid.uuid4().hex + ".tmp")
+    with open(temp_path, "w", encoding="utf-8") as handle:
+        json.dump(record, handle, ensure_ascii=False)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp_path, os.path.join(job_dir, "job.json"))
+
+
+def _read_youtube_job(job_dir: str) -> dict | None:
+    try:
+        with open(os.path.join(job_dir, "job.json"), "r", encoding="utf-8") as handle:
+            record = json.load(handle)
+        return record if isinstance(record, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _cleanup_expired_youtube_jobs() -> None:
+    os.makedirs(_YOUTUBE_JOB_ROOT, exist_ok=True)
+    cutoff = time.time() - _YOUTUBE_JOB_TTL_SECONDS
+    try:
+        names = os.listdir(_YOUTUBE_JOB_ROOT)
+    except OSError:
+        return
+    for name in names:
+        job_dir = _youtube_job_dir(name)
+        if not job_dir or not os.path.isdir(job_dir):
+            continue
+        record = _read_youtube_job(job_dir)
+        created = float((record or {}).get("created_at") or 0)
+        if created and created < cutoff:
+            shutil.rmtree(job_dir, ignore_errors=True)
+
+
+def _run_youtube_download_job(job_id: str, source_url: str, mode: str, quality: str) -> None:
+    job_dir = _youtube_job_dir(job_id)
+    if not job_dir:
+        return
+    work_dir = os.path.join(job_dir, "work")
+    record = _read_youtube_job(job_dir) or {}
+    record.update({"status": "processing", "updated_at": time.time()})
+    _write_youtube_job(job_dir, record)
+    try:
+        os.makedirs(work_dir, exist_ok=True)
+        if mode == "audio":
+            extra = {
+                "format": "bestaudio[ext=m4a]/bestaudio/best",
+                "outtmpl": os.path.join(work_dir, "%(title)s.%(ext)s"),
+                "postprocessors": [{
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "192",
+                }],
+                "quiet": True,
+                "no_warnings": True,
+            }
+            info, _ = _extract_yt(source_url, extra=extra, download=True)
+            media_path = next((os.path.join(work_dir, name) for name in os.listdir(work_dir) if name.lower().endswith(".mp3")), None)
+            extension = "mp3"
+            download_name = f"{sanitize(info.get('title', 'audio'))}.mp3"
+            mimetype = "audio/mpeg"
+        else:
+            height = HEIGHT_MAP.get(quality, 720)
+            extra = {
+                "format": (
+                    f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]"
+                    f"/bestvideo[height<={height}]+bestaudio"
+                    f"/best[height<={height}]"
+                    f"/bestvideo+bestaudio/best"
+                ),
+                "outtmpl": os.path.join(work_dir, "%(title)s.%(ext)s"),
+                "merge_output_format": "mp4",
+                "postprocessors": [{"key": "FFmpegVideoConvertor", "preferedformat": "mp4"}],
+                "quiet": True,
+                "no_warnings": True,
+            }
+            info, _ = _extract_yt(source_url, extra=extra, download=True)
+            media_path = next((os.path.join(work_dir, name) for name in os.listdir(work_dir) if name.lower().endswith(".mp4")), None)
+            extension = "mp4"
+            download_name = f"{sanitize(info.get('title', 'video'))}_{quality}.mp4"
+            mimetype = "video/mp4"
+
+        if not media_path or not os.path.isfile(media_path) or os.path.getsize(media_path) <= 0:
+            raise RuntimeError("لم يكتمل تجهيز ملف الوسائط.")
+        record.update({
+            "status": "ready",
+            "updated_at": time.time(),
+            "file_name": download_name,
+            "file_path": os.path.basename(media_path),
+            "mime_type": mimetype,
+            "size": os.path.getsize(media_path),
+            "extension": extension,
+        })
+        _write_youtube_job(job_dir, record)
+        print(f"[YouTubeJob] ready id={job_id} mode={mode} bytes={record['size']}")
+    except yt_dlp.utils.DownloadError as error:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        record.update({"status": "failed", "updated_at": time.time(), "error": str(error)[:300]})
+        _write_youtube_job(job_dir, record)
+        print(f"[YouTubeJob] failed id={job_id}: {str(error)[:180]}")
+    except Exception as error:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        record.update({"status": "failed", "updated_at": time.time(), "error": str(error)[:300]})
+        _write_youtube_job(job_dir, record)
+        print(f"[YouTubeJob] failed id={job_id}: {str(error)[:180]}")
+
+
+@app.route("/youtube/jobs", methods=["POST"])
+def create_youtube_download_job():
+    if not check_auth():
+        return jsonify({"error": "Unauthorized"}), 401
+    data = request.get_json(silent=True) or {}
+    source_url = str(data.get("url") or "").strip()
+    mode = data.get("mode")
+    quality = str(data.get("quality") or "720p").strip()
+    if mode not in ("video", "audio"):
+        return jsonify({"error": "mode must be video or audio"}), 400
+    if not _valid_media_url(source_url, "youtube"):
+        return jsonify({"error": "A valid public YouTube URL is required"}), 400
+    if quality not in HEIGHT_MAP:
+        quality = "720p"
+
+    _cleanup_expired_youtube_jobs()
+    job_id = uuid.uuid4().hex
+    job_dir = _youtube_job_dir(job_id)
+    os.makedirs(job_dir, exist_ok=False)
+    now = time.time()
+    _write_youtube_job(job_dir, {
+        "job_id": job_id,
+        "status": "queued",
+        "mode": mode,
+        "quality": quality,
+        "created_at": now,
+        "updated_at": now,
+    })
+    try:
+        thread = threading.Thread(
+            target=_run_youtube_download_job,
+            args=(job_id, source_url, mode, quality),
+            daemon=True,
+            name="youtube-job-" + job_id[:8],
+        )
+        thread.start()
+    except Exception as error:
+        record = _read_youtube_job(job_dir) or {}
+        record.update({"status": "failed", "updated_at": time.time(), "error": str(error)[:200]})
+        _write_youtube_job(job_dir, record)
+        return jsonify({"error": "Could not start the download job"}), 503
+
+    return jsonify({
+        "success": True,
+        "job_id": job_id,
+        "status": "queued",
+        "status_url": f"/youtube/jobs/{job_id}",
+        "file_url": f"/youtube/jobs/{job_id}/file",
+        "expires_in": _YOUTUBE_JOB_TTL_SECONDS,
+    }), 202
+
+
+@app.route("/youtube/jobs/<job_id>", methods=["GET"])
+def get_youtube_download_job(job_id):
+    if not check_auth():
+        return jsonify({"error": "Unauthorized"}), 401
+    job_dir = _youtube_job_dir(job_id)
+    record = _read_youtube_job(job_dir) if job_dir else None
+    if not record:
+        return jsonify({"error": "Download job not found or expired"}), 404
+    return jsonify({
+        "success": True,
+        "job_id": job_id,
+        "status": record.get("status", "failed"),
+        "mode": record.get("mode"),
+        "file_name": record.get("file_name"),
+        "size": record.get("size"),
+        "error": record.get("error"),
+        "file_url": f"/youtube/jobs/{job_id}/file" if record.get("status") == "ready" else None,
+    })
+
+
+@app.route("/youtube/jobs/<job_id>/file", methods=["GET"])
+def download_youtube_job_file(job_id):
+    if not check_auth():
+        return jsonify({"error": "Unauthorized"}), 401
+    job_dir = _youtube_job_dir(job_id)
+    record = _read_youtube_job(job_dir) if job_dir else None
+    if not record:
+        return jsonify({"error": "Download job not found or expired"}), 404
+    if record.get("status") != "ready":
+        return jsonify({"error": "Download is not ready", "status": record.get("status")}), 409
+    filename = record.get("file_path")
+    if not isinstance(filename, str) or os.path.basename(filename) != filename:
+        return jsonify({"error": "Invalid job file"}), 500
+    work_dir = os.path.realpath(os.path.join(job_dir, "work"))
+    media_path = os.path.realpath(os.path.join(work_dir, filename))
+    if os.path.commonpath([work_dir, media_path]) != work_dir or not os.path.isfile(media_path):
+        return jsonify({"error": "Prepared file is no longer available"}), 410
+    response = send_file(
+        open(media_path, "rb"),
+        mimetype=record.get("mime_type") or "application/octet-stream",
+        as_attachment=True,
+        download_name=record.get("file_name") or filename,
+    )
+    response.headers["X-Accel-Buffering"] = "no"
+    response.call_on_close(lambda: shutil.rmtree(job_dir, ignore_errors=True))
+    return response
 
 
 @app.route("/youtube/shorts", methods=["POST"])

@@ -1,4 +1,6 @@
 import os
+import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -56,6 +58,92 @@ class MediaApiSecurityTests(unittest.TestCase):
         with patch.object(main.req_lib, "head", return_value=fake):
             with self.assertRaises(ValueError):
                 main._resolve_platform_short_url("https://pin.it/abc", "pinterest")
+
+    def test_async_youtube_jobs_prepare_and_serve_video_and_audio(self):
+        with tempfile.TemporaryDirectory() as job_root:
+            with patch.object(main, "_YOUTUBE_JOB_ROOT", job_root):
+                def fake_extract(url, extra=None, download=False):
+                    output_template = extra["outtmpl"]
+                    extension = "mp3" if any(
+                        item.get("key") == "FFmpegExtractAudio"
+                        for item in extra.get("postprocessors", [])
+                    ) else "mp4"
+                    output_path = os.path.join(os.path.dirname(output_template), f"Example.{extension}")
+                    with open(output_path, "wb") as handle:
+                        handle.write(b"prepared-media")
+                    return {"title": "Example"}, "ios"
+
+                with patch.object(main, "_extract_yt", side_effect=fake_extract):
+                    for mode in ("video", "audio"):
+                        with self.subTest(mode=mode):
+                            created = self.client.post(
+                                "/youtube/jobs",
+                                json={"url": "https://youtu.be/example", "mode": mode},
+                                headers=self.headers,
+                            )
+                            self.assertEqual(created.status_code, 202)
+                            job_id = created.get_json()["job_id"]
+                            status = None
+                            for _ in range(50):
+                                status = self.client.get(
+                                    f"/youtube/jobs/{job_id}", headers=self.headers
+                                )
+                                if status.get_json().get("status") in ("ready", "failed"):
+                                    break
+                                time.sleep(0.02)
+                            self.assertEqual(status.status_code, 200)
+                            self.assertEqual(status.get_json()["status"], "ready")
+                            file_response = self.client.get(
+                                f"/youtube/jobs/{job_id}/file", headers=self.headers
+                            )
+                            self.assertEqual(file_response.status_code, 200)
+                            self.assertEqual(file_response.data, b"prepared-media")
+                            file_response.close()
+
+    def test_async_youtube_job_failure_is_reported_and_partial_files_are_removed(self):
+        with tempfile.TemporaryDirectory() as job_root:
+            with patch.object(main, "_YOUTUBE_JOB_ROOT", job_root):
+                with patch.object(main, "_extract_yt", side_effect=RuntimeError("simulated extractor failure")):
+                    created = self.client.post(
+                        "/youtube/jobs",
+                        json={"url": "https://youtu.be/example", "mode": "video"},
+                        headers=self.headers,
+                    )
+                    self.assertEqual(created.status_code, 202)
+                    job_id = created.get_json()["job_id"]
+                    status = None
+                    for _ in range(50):
+                        status = self.client.get(
+                            f"/youtube/jobs/{job_id}", headers=self.headers
+                        )
+                        if status.get_json().get("status") == "failed":
+                            break
+                        time.sleep(0.02)
+                    self.assertEqual(status.get_json()["status"], "failed")
+                    self.assertIn("simulated extractor failure", status.get_json()["error"])
+                    self.assertFalse(os.path.exists(os.path.join(job_root, job_id, "work")))
+                    not_ready = self.client.get(
+                        f"/youtube/jobs/{job_id}/file", headers=self.headers
+                    )
+                    self.assertEqual(not_ready.status_code, 409)
+
+    def test_async_youtube_job_endpoints_require_header_secret(self):
+        self.assertEqual(
+            self.client.post(
+                "/youtube/jobs",
+                json={"url": "https://youtu.be/example", "mode": "video"},
+            ).status_code,
+            401,
+        )
+        self.assertEqual(self.client.get("/youtube/jobs/" + ("a" * 32)).status_code, 401)
+
+    def test_async_youtube_job_rejects_invalid_mode(self):
+        response = self.client.post(
+            "/youtube/jobs",
+            json={"url": "https://youtu.be/example", "mode": "document"},
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_facebook_info_endpoint_uses_public_metadata(self):
         sample = {
