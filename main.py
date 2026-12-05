@@ -914,6 +914,18 @@ def cleanup(path: str):
     threading.Thread(target=_rm, daemon=True).start()
 
 
+def send_temp_file(path: str, temp_dir: str, mimetype: str, download_name: str):
+    """Keep the temporary file alive until the streamed response is closed."""
+    response = send_file(
+        open(path, "rb"),
+        mimetype=mimetype,
+        as_attachment=True,
+        download_name=download_name,
+    )
+    response.call_on_close(lambda: cleanup(temp_dir))
+    return response
+
+
 def find_file(folder: str, ext: str):
     for f in os.listdir(folder):
         if f.lower().endswith(f".{ext}"):
@@ -1225,18 +1237,15 @@ def youtube_audio():
         if not f:
             return jsonify({"error": "MP3 conversion failed — check ffmpeg"}), 500
         print(f"[Audio] ✅ {os.path.getsize(f):,} bytes")
-        return send_file(
-            f,
-            mimetype="audio/mpeg",
-            as_attachment=True,
-            download_name=f"{sanitize(info.get('title', 'audio'))}.mp3",
+        return send_temp_file(
+            f, tmp, "audio/mpeg", f"{sanitize(info.get('title', 'audio'))}.mp3"
         )
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         return yt_err(str(e))
     except Exception as e:
-        return jsonify({"error": str(e)[:300]}), 500
-    finally:
         cleanup(tmp)
+        return jsonify({"error": str(e)[:300]}), 500
 
 
 @app.route("/youtube/video", methods=["POST"])
@@ -1321,18 +1330,15 @@ def youtube_shorts():
         f = find_file(tmp, "mp4")
         if not f:
             return jsonify({"error": "Download failed"}), 500
-        return send_file(
-            f,
-            mimetype="video/mp4",
-            as_attachment=True,
-            download_name=f"{sanitize(info.get('title', 'short'))}_short.mp4",
+        return send_temp_file(
+            f, tmp, "video/mp4", f"{sanitize(info.get('title', 'short'))}_short.mp4"
         )
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         return yt_err(str(e))
     except Exception as e:
-        return jsonify({"error": str(e)[:300]}), 500
-    finally:
         cleanup(tmp)
+        return jsonify({"error": str(e)[:300]}), 500
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1757,12 +1763,7 @@ def _ig_download_video_response(url: str, safe_title: str, tmp: str):
     if not f:
         return jsonify({"error": "Download failed — no MP4 produced"}), 500
     print(f"[IG video] ✅ {os.path.getsize(f) / 1024 / 1024:.1f} MB")
-    return send_file(
-        f,
-        mimetype="video/mp4",
-        as_attachment=True,
-        download_name=f"{safe_title}.mp4",
-    )
+    return send_temp_file(f, tmp, "video/mp4", f"{safe_title}.mp4")
 
 
 @app.route("/instagram/video", methods=["POST"])
@@ -1777,14 +1778,14 @@ def instagram_video():
     try:
         return _ig_download_video_response(url, "reel", tmp)
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         msg = str(e)
         if "login" in msg.lower() or "private" in msg.lower():
             return jsonify({"error": "Private or login required"}), 403
         return jsonify({"error": msg[:300]}), 500
     except Exception as e:
-        return jsonify({"error": str(e)[:300]}), 500
-    finally:
         cleanup(tmp)
+        return jsonify({"error": str(e)[:300]}), 500
 
 
 @app.route("/instagram/image", methods=["POST"])
@@ -2263,12 +2264,7 @@ def pinterest_pin():
 
                 size_mb = os.path.getsize(out_path) / 1024 / 1024
                 print(f"[Pinterest] ✅ video (API) {size_mb:.1f} MB")
-                return send_file(
-                    out_path,
-                    mimetype="video/mp4",
-                    as_attachment=True,
-                    download_name=f"{safe_title}.mp4",
-                )
+                return send_temp_file(out_path, tmp, "video/mp4", f"{safe_title}.mp4")
             except Exception as e:
                 print(
                     f"[Pinterest] API video download failed: {e} — falling back to yt-dlp"
@@ -2299,12 +2295,7 @@ def pinterest_pin():
                         )
                         size_mb = os.path.getsize(f) / 1024 / 1024
                         print(f"[Pinterest] ✅ video (yt-dlp) {size_mb:.1f} MB")
-                        return send_file(
-                            f,
-                            mimetype="video/mp4",
-                            as_attachment=True,
-                            download_name=f"{safe_title}.mp4",
-                        )
+                        return send_temp_file(f, tmp, "video/mp4", f"{safe_title}.mp4")
             except Exception as e:
                 # None return from yt-dlp means image-only pin — not a real error
                 if "image" not in str(e).lower():
@@ -2335,6 +2326,7 @@ def pinterest_pin():
             ext, "image/jpeg"
         )
         print(f"[Pinterest] ✅ image ({ext}) {len(img_bytes) / 1024:.0f} KB")
+        cleanup(tmp)
         return send_file(
             io.BytesIO(img_bytes),
             mimetype=mime,
@@ -2343,17 +2335,16 @@ def pinterest_pin():
         )
 
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         msg = str(e)
         if any(x in msg.lower() for x in ["private", "login", "unauthorized"]):
             return jsonify({"error": "Private pin or login required"}), 403
         return jsonify({"error": msg[:300]}), 500
 
     except Exception as e:
+        cleanup(tmp)
         print(f"[Pinterest] ❌ {e}")
         return jsonify({"error": str(e)[:300]}), 500
-
-    finally:
-        cleanup(tmp)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2772,19 +2763,14 @@ def tiktok_video():
         )
         safe_title = sanitize(title)
 
-        return send_file(
-            f,
-            mimetype="video/mp4",
-            as_attachment=True,
-            download_name=f"{safe_title}.mp4",
-        )
+        return send_temp_file(f, tmp, "video/mp4", f"{safe_title}.mp4")
 
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         return _tiktok_err(str(e))
     except Exception as e:
-        return jsonify({"error": str(e)[:300]}), 500
-    finally:
         cleanup(tmp)
+        return jsonify({"error": str(e)[:300]}), 500
 
 
 @app.route("/tiktok/audio", methods=["POST"])
@@ -2830,19 +2816,14 @@ def tiktok_audio():
         )
         safe_title = sanitize(title)
 
-        return send_file(
-            f,
-            mimetype="audio/mpeg",
-            as_attachment=True,
-            download_name=f"{safe_title}.mp3",
-        )
+        return send_temp_file(f, tmp, "audio/mpeg", f"{safe_title}.mp3")
 
     except yt_dlp.utils.DownloadError as e:
+        cleanup(tmp)
         return _tiktok_err(str(e))
     except Exception as e:
-        return jsonify({"error": str(e)[:300]}), 500
-    finally:
         cleanup(tmp)
+        return jsonify({"error": str(e)[:300]}), 500
 
 
 # ══════════════════════════════════════════════════════════════════════════════
