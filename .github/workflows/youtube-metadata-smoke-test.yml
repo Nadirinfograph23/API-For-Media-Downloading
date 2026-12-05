@@ -1,0 +1,78 @@
+name: YouTube metadata smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  youtube-metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Extract metadata for the user-provided public Short
+        env:
+          API_BASE_URL: https://api-for-media-downloading-crbc.onrender.com
+          API_SECRET: ${{ secrets.MEDIA_API_SECRET }}
+          VIDEO_URL: https://m.youtube.com/shorts/Mts7_aIKa4c
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+
+          secret = os.environ.get("API_SECRET", "")
+          if not secret:
+              print("FAIL: GitHub Actions secret MEDIA_API_SECRET is missing.")
+              sys.exit(1)
+
+          request = urllib.request.Request(
+              os.environ["API_BASE_URL"].rstrip("/") + "/youtube/info",
+              data=json.dumps({"url": os.environ["VIDEO_URL"]}).encode("utf-8"),
+              headers={
+                  "x-api-secret": secret,
+                  "Content-Type": "application/json",
+                  "Accept": "application/json",
+              },
+              method="POST",
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=240) as response:
+                  status = response.status
+                  raw = response.read()
+          except urllib.error.HTTPError as exc:
+              body = exc.read(1200).decode("utf-8", "replace")
+              print(f"FAIL: API returned HTTP {exc.code}.")
+              print(body)
+              sys.exit(1)
+          except Exception as exc:
+              print(f"FAIL: request error: {type(exc).__name__}: {exc}")
+              sys.exit(1)
+
+          if status != 200:
+              print(f"FAIL: expected HTTP 200, received {status}.")
+              sys.exit(1)
+
+          try:
+              data = json.loads(raw)
+          except Exception:
+              print("FAIL: API response was not valid JSON.")
+              sys.exit(1)
+
+          if data.get("success") is not True:
+              print("FAIL: API did not confirm successful metadata extraction.")
+              print(json.dumps(data, ensure_ascii=False)[:1200])
+              sys.exit(1)
+
+          print("PASS: YouTube metadata extraction succeeded.")
+          print("Video ID:", data.get("videoId", ""))
+          print("Title:", data.get("title", ""))
+          print("Author:", data.get("author", ""))
+          print("Duration (seconds):", data.get("duration", 0))
+          print("Available formats:", len(data.get("formats") or []))
+          print("No media file was downloaded in this test.")
+          PY
