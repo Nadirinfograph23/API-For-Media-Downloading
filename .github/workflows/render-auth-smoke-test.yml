@@ -1,0 +1,72 @@
+name: Render API auth smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  auth-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify Render API authentication
+        env:
+          API_BASE_URL: https://api-for-media-downloading-crbc.onrender.com
+          API_SECRET: ${{ secrets.MEDIA_API_SECRET }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+
+          base = os.environ["API_BASE_URL"].rstrip("/")
+          secret = os.environ.get("API_SECRET", "")
+          endpoint = base + "/youtube/cookie-status"
+
+          if not secret:
+              print("FAIL: GitHub Actions secret MEDIA_API_SECRET is not configured.")
+              sys.exit(1)
+
+          # Negative control: the endpoint must reject a request without the header.
+          try:
+              with urllib.request.urlopen(endpoint, timeout=45) as response:
+                  unauth_status = response.status
+          except urllib.error.HTTPError as exc:
+              unauth_status = exc.code
+
+          if unauth_status != 401:
+              print(f"FAIL: unauthenticated request returned HTTP {unauth_status}; expected 401.")
+              sys.exit(1)
+
+          # Positive control: send the secret only as a header; never print it or the headers.
+          request = urllib.request.Request(
+              endpoint,
+              headers={"x-api-secret": secret, "Accept": "application/json"},
+              method="GET",
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=45) as response:
+                  status = response.status
+                  payload = response.read()
+          except urllib.error.HTTPError as exc:
+              print(f"FAIL: authenticated request returned HTTP {exc.code}. Check the GitHub secret and Render environment value.")
+              sys.exit(1)
+
+          if status != 200:
+              print(f"FAIL: authenticated request returned HTTP {status}; expected 200.")
+              sys.exit(1)
+
+          try:
+              json.loads(payload)
+          except Exception:
+              print("FAIL: authenticated endpoint did not return valid JSON.")
+              sys.exit(1)
+
+          print("PASS: unauthenticated request was rejected (401).")
+          print("PASS: authenticated request was accepted (200) and returned valid JSON.")
+          print("Note: this verifies API authentication and endpoint response, not media downloading.")
+          PY
