@@ -1444,10 +1444,12 @@ def _run_youtube_download_job(job_id: str, source_url: str, mode: str, quality: 
         _write_youtube_job(job_dir, record)
         print(f"[YouTubeJob] ready id={job_id} mode={mode} bytes={record['size']}")
     except yt_dlp.utils.DownloadError as error:
+        shutil.rmtree(work_dir, ignore_errors=True)
         record.update({"status": "failed", "updated_at": time.time(), "error": str(error)[:300]})
         _write_youtube_job(job_dir, record)
         print(f"[YouTubeJob] failed id={job_id}: {str(error)[:180]}")
     except Exception as error:
+        shutil.rmtree(work_dir, ignore_errors=True)
         record.update({"status": "failed", "updated_at": time.time(), "error": str(error)[:300]})
         _write_youtube_job(job_dir, record)
         print(f"[YouTubeJob] failed id={job_id}: {str(error)[:180]}")
