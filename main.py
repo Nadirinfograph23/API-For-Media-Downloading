@@ -1,5 +1,7 @@
 import hashlib
+import hmac
 import io
+import ipaddress
 import json
 import os
 import re
@@ -10,6 +12,7 @@ import threading
 import time
 import zipfile
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 import requests as req_lib
 import yt_dlp
@@ -59,7 +62,8 @@ API_SECRET = os.environ.get("API_SECRET", "")
 CORS(
     app,
     origins=[
-        "https://www.vidiflow.co/",  # ← replace with your actual frontend URL
+        "https://dzagent.app",
+        "https://www.dzagent.app",
     ],
 )
 
@@ -838,10 +842,60 @@ def _ig_extract_with_rotation(url: str, download: bool = False, extra: dict = {}
 
 
 def check_auth():
-    if not API_SECRET:
-        return True
-    token = request.headers.get("x-api-secret") or request.args.get("secret")
-    return token == API_SECRET
+    """Require a configured server-side secret, supplied only in a header."""
+    token = request.headers.get("x-api-secret", "")
+    return bool(API_SECRET and token and hmac.compare_digest(token, API_SECRET))
+
+
+_ALLOWED_MEDIA_HOSTS = {
+    "youtube": ("youtube.com", "youtu.be", "youtube-nocookie.com"),
+    "instagram": ("instagram.com", "instagr.am"),
+    "pinterest": ("pinterest.com", "pin.it"),
+    "tiktok": ("tiktok.com",),
+    "facebook": ("facebook.com", "fb.watch", "fb.com"),
+}
+
+
+def _valid_media_url(url: str, platform: str) -> bool:
+    """Reject non-HTTPS, credentialed, IP-literal and off-platform URLs."""
+    if not isinstance(url, str) or not url or len(url) > 4096:
+        return False
+    try:
+        parsed = urlsplit(url.strip())
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            return False
+        if parsed.username or parsed.password or parsed.port not in (None, 443):
+            return False
+        host = parsed.hostname.rstrip(".").encode("idna").decode("ascii").lower()
+        try:
+            ipaddress.ip_address(host)
+            return False
+        except ValueError:
+            pass
+        if host in {"localhost", "localhost.localdomain"} or "." not in host:
+            return False
+        roots = _ALLOWED_MEDIA_HOSTS.get(platform, ())
+        return any(host == root or host.endswith("." + root) for root in roots)
+    except (ValueError, UnicodeError):
+        return False
+
+
+@app.before_request
+def _protect_api_routes():
+    if request.endpoint in (None, "health"):
+        return None
+    if not check_auth():
+        return jsonify({"error": "Unauthorized"}), 401
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        url = data.get("url") if isinstance(data, dict) else None
+        platform = request.path.strip("/").split("/", 1)[0].lower()
+        if not _valid_media_url(url, platform):
+            return jsonify({
+                "error": "A valid public HTTPS URL from the supported platform is required",
+                "reason": "invalid_url",
+            }), 400
+    return None
 
 
 def sanitize(name: str) -> str:
@@ -994,70 +1048,8 @@ def yt_err(msg: str):
 
 @app.route("/", methods=["GET"])
 def health():
-    if not check_auth():
-        return jsonify({"status": "ok"}), 200
-    node = shutil.which("node")
-    try:
-        subprocess.run(["ffmpeg", "-version"], capture_output=True, timeout=5)
-        ffmpeg_ok = True
-    except Exception:
-        ffmpeg_ok = False
-
-    base = os.path.dirname(os.path.abspath(__file__))
-    yt_local = os.path.join(base, "youtube_cookies.txt")
-    ig_local = os.path.join(base, "instagram_cookies.txt")
-
-    if os.path.exists(yt_local):
-        yt_cookie_status = (
-            "✅ local (valid)"
-            if _check_cookie_freshness(yt_local)
-            else "❌ local (EXPIRED — re-export!)"
-        )
-    else:
-        yt_cookie_status = (
-            "✅ env" if os.environ.get("YOUTUBE_COOKIES") else "❌ missing"
-        )
-
-    # Bot-check failure summary
-    bot_summary: dict[str, int] = {}
-    with _bot_fail_lock:
-        for k, v in _bot_fail_counts.items():
-            if v > 0:
-                short = os.path.basename(k) if k != "__no_cookies__" else "no-cookies"
-                bot_summary[short] = v
-
-    return jsonify(
-        {
-            "status": "ok",
-            "ffmpeg": "✅" if ffmpeg_ok else "❌",
-            "node": f"✅ {node}" if node else "❌ not found",
-            "yt_client_chain": [c for (c, _, __, ___) in _YT_CLIENT_CHAIN],
-            "yt_cookies": yt_cookie_status,
-            "ig_cookies": (
-                "✅ local"
-                if os.path.exists(ig_local)
-                else ("✅ env" if os.environ.get("INSTAGRAM_COOKIES") else "❌ missing")
-            ),
-            "proxy": (
-                f"✅ {len(_proxy_manager._proxies)} proxies"
-                if _proxy_manager.has_proxies()
-                else "➖"
-            ),
-            "bot_check_failures": bot_summary if bot_summary else "none",
-            "endpoints": {
-                "youtube_info": "POST /youtube/info",
-                "youtube_audio": "POST /youtube/audio",
-                "youtube_video": "POST /youtube/video",
-                "youtube_shorts": "POST /youtube/shorts",
-                "instagram_info": "POST /instagram/info",
-                "instagram_post": "POST /instagram/post",
-                "instagram_video": "POST /instagram/video",
-                "instagram_image": "POST /instagram/image",
-                "debug_formats": "POST /youtube/debug",
-                "cookie_status": "GET  /youtube/cookie-status",
-            },
-        }
-    )
+    # Public, minimal health response; never expose runtime configuration.
+    return jsonify({"status": "ok"})
 
 
 # ══════════════════════════════════════════════════════════════════════════════
