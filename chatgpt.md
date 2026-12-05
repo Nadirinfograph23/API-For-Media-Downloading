@@ -48,3 +48,14 @@
 - Docker now uses the Render `PORT` variable and one Gunicorn worker to reduce memory pressure.
 - User confirmed GitHub account connection to Render.
 - Render service has not yet been created or deployed; waiting for the user to create the Blueprint after reviewing the repository and branch.
+
+
+## 2026-12-05 — تجهيز تنزيل YouTube بشكل غير متزامن
+- **الفرع:** `dzagent/async-youtube-download-jobs`، مبني على فرع خدمة Render `dzagent/media-api-hardening`.
+- أضيفت واجهات مصادقة جديدة: `POST /youtube/jobs` لإنشاء مهمة، و`GET /youtube/jobs/{id}` لمتابعة حالتها، و`GET /youtube/jobs/{id}/file` لتنزيل الملف بعد اكتماله.
+- تتم عملية yt-dlp وFFmpeg في خيط خلفي، فلا يبقى طلب إنشاء المهمة مفتوحاً طوال مدة التحميل.
+- تحفظ حالة كل مهمة في ملفات JSON تُكتب ذرياً داخل مجلد مشترك على نظام ملفات نسخة Render، حتى يستطيع عاملا Gunicorn قراءة الحالة نفسها؛ لا تعتمد الحالة على ذاكرة عملية Python واحدة.
+- ملفات المهام مؤقتة وتنتهي صلاحيتها بعد أربع ساعات، وتُحذف بعد اكتمال تنزيلها. إعادة تشغيل نسخة Render قد تفقد المهام الجارية لأن التخزين محلي ومؤقت؛ عندها يجب بدء مهمة جديدة.
+- لم تتغير واجهات `/youtube/video` و`/youtube/audio` القديمة أو مسارات المنصات الأخرى.
+- أضيفت اختبارات لإنشاء مهمة MP4 وMP3، انتظار `ready`، وتنزيل الملف، والتحقق من المصادقة ورفض الصيغة غير المدعومة.
+- **الحالة:** PR قيد الإعداد والمراجعة؛ لا دمج ولا نشر إلى Render حتى الآن. نجاح الاختبارات لا يثبت بعد تنزيل ملف حقيقي من YouTube على الخدمة الحية.
